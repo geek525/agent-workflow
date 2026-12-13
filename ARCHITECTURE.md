@@ -11,7 +11,7 @@
 - `checker.py` + `cli.py`：门禁与 CLI（`plan`/`check` 支持 `--json`，空冻结警告输出 `stderr`），借 `GuardServices` 独立单测。
 
 ## 3. 安全约定
-- 重命名 `R` 查两端，复制 `C` 仅查目标；不做文件名自动豁免（事件目录由 `.gitignore` 或仓外 `--events-dir` 隔离）。
+- 重命名 `R` 查两端，复制 `C` 仅查目标；不做文件名自动豁免（事件目录由 `.gitignore` 或仓外 `--events-dir`/`AGENT_GUARD_EVENTS_DIR` 隔离）。
 - 事件：`<events_dir>/<ts>_<rand>.json`（`schema_version=1`），`.tmp_*` + `os.replace`。
 
 ## 4. 错误与退出码
