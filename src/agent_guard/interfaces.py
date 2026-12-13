@@ -9,7 +9,8 @@ Module export map (each module implements the matching Protocol signatures):
 - agent_guard.git_ops:
     normalize_repo_path, canonical_path_key, get_head_commit, get_changed_files
 - agent_guard.events:
-    write_event, read_events, find_latest_task_start, build_report
+    is_tool_owned_event_path, write_event, read_events,
+    find_latest_task_start, build_report
 - agent_guard.planner:
     load_tasks_spec, analyze_plan
 - agent_guard.checker:
@@ -31,7 +32,7 @@ from typing import Final, Literal, Protocol, Sequence, TypeAlias
 
 SCHEMA_VERSION: Final[int] = 1
 EVENTS_REL_DIR: Final[str] = ".agent-guard/events"
-INTERNAL_STATE_PREFIX: Final[str] = ".agent-guard/"
+DEFAULT_CONFIG_REL_PATH: Final[str] = ".agent-guard/config.json"
 
 EXIT_OK: Final[int] = 0
 EXIT_GATE_FAILED: Final[int] = 1
@@ -71,7 +72,7 @@ class AgentGuardError(Exception):
 
 
 class ValidationError(AgentGuardError):
-    """Raised when tasks.json schema or user input is invalid."""
+    """Raised when tasks.json / config.json schema or user input is invalid."""
 
 
 class CycleError(ValidationError):
@@ -121,9 +122,15 @@ class TaskSpec:
 
 @dataclass(frozen=True)
 class TasksConfig:
-    """Validated tasks.json configuration.
+    """Validated tasks.json configuration merged with optional repo config.
 
-    Minimal JSON input example:
+    Optional repo-level default config (`.agent-guard/config.json`):
+        {
+          "schema_version": 1,
+          "frozen_files": ["src/agent_guard/interfaces.py"]
+        }
+
+    Minimal tasks.json input example:
         {
           "schema_version": 1,
           "frozen_files": ["src/agent_guard/interfaces.py"],
@@ -136,11 +143,15 @@ class TasksConfig:
             }
           ]
         }
+
+    Note: If `frozen_files` is empty after merging repo config and tasks.json,
+    callers MUST explicitly warn that no contract files are protected.
     """
 
     schema_version: int
     frozen_files: tuple[str, ...]
     tasks: tuple[TaskSpec, ...]
+    repo_config_used: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,10 +192,10 @@ class PlanResult:
 
 @dataclass(frozen=True)
 class ChangedFile:
-    """Normalized changed path collected from git diff + git status.
+    """Normalized changed path collected from git diff + git status (deduplicated).
 
-    For renames/copies, `path` is the destination path and `orig_path` is the
-    source path; both MUST be checked against frozen_files and writes.
+    For renames and copies, `path` is the destination path and `orig_path` is
+    the source path; BOTH MUST be checked against frozen_files and writes.
 
     Example:
         ChangedFile(path="src/new_name.py", kind="renamed", orig_path="src/old_name.py")
@@ -384,7 +395,9 @@ class GetChangedFilesFn(Protocol):
     """Implemented as `agent_guard.git_ops.get_changed_files`.
 
     Combines `git diff --name-status -z <base_commit>` and
-    `git status --porcelain=v2 -z --untracked-files=all`.
+    `git status --porcelain=v2 -z --untracked-files=all` using strict NUL and
+    fixed-field-count parsing (safe for spaces, newlines, non-ASCII), and
+    deduplicates entries that appear in both commands.
     Input:  repo_root=Path("/repo"), base_commit="0123..."
     Output: (ChangedFile(path="src/a.py", kind="modified"), ...)
     Raises: GitError on git failure; PathSecurityError on path escape.
@@ -395,11 +408,31 @@ class GetChangedFilesFn(Protocol):
     ) -> tuple[ChangedFile, ...]: ...
 
 
+class IsToolOwnedEventPathFn(Protocol):
+    """Implemented as `agent_guard.events.is_tool_owned_event_path`.
+
+    Returns True ONLY when `posix_rel_path` is a direct child of
+    `events_rel_dir` matching the tool's own event or temp file naming pattern:
+      - `<YYYYMMDDTHHMMSSffffffZ>_<8hex>.json`
+      - `.tmp_<YYYYMMDDTHHMMSSffffffZ>_<8hex>.json`
+    Arbitrary files under `.agent-guard/` (including `.agent-guard/config.json`,
+    nested subdirectories, or unrelated files in events_dir) MUST return False.
+    """
+
+    def __call__(
+        self,
+        posix_rel_path: str,
+        events_rel_dir: str = EVENTS_REL_DIR,
+        *,
+        case_insensitive: bool | None = None,
+    ) -> bool: ...
+
+
 class WriteEventFn(Protocol):
     """Implemented as `agent_guard.events.write_event`.
 
-    Atomically writes an immutable JSON file `.agent-guard/events/<ts>_<rand>.json`
-    using a same-directory `.tmp_*` file + `os.replace`.
+    Atomically writes an immutable JSON file `<events_dir>/<ts>_<rand>.json`
+    using a same-directory `.tmp_<ts>_<rand>.json` file + `os.replace`.
     """
 
     def __call__(self, events_dir: Path, event: GuardEvent) -> Path: ...
@@ -440,12 +473,19 @@ class LoadTasksSpecFn(Protocol):
     """Implemented as `agent_guard.planner.load_tasks_spec`.
 
     Loads and validates tasks.json (schema, unique task_id, valid depends_on,
-    safe repo-relative paths, no frozen_files in writes).
+    safe repo-relative paths). When `repo_root` is provided and
+    `.agent-guard/config.json` exists, merges repo-level `frozen_files` with
+    tasks.json `frozen_files` using unified path normalization and case rules.
+    Rejects any task whose `writes` overlaps the merged `frozen_files`.
     Raises: ValidationError / PathSecurityError.
     """
 
     def __call__(
-        self, tasks_path: Path, *, case_insensitive: bool | None = None
+        self,
+        tasks_path: Path,
+        *,
+        repo_root: Path | None = None,
+        case_insensitive: bool | None = None,
     ) -> TasksConfig: ...
 
 
@@ -475,9 +515,12 @@ class RunTestsFn(Protocol):
 class RunCheckFn(Protocol):
     """Implemented as `agent_guard.checker.run_check`.
 
-    Verifies changed files since task_start.base_commit against frozen_files
-    and task writes whitelist, optionally runs pytest, persists CheckResultEvent,
-    and returns it.
+    Verifies all changed paths since task_start.base_commit (including BOTH
+    `path` and `orig_path` for renames/copies, deduplicated) against merged
+    `frozen_files` and task `writes` whitelist. Only excludes tool-owned event
+    and temp files inside events_dir when they are NOT explicitly listed in
+    `frozen_files` or `task.writes`. Optionally runs pytest, persists
+    CheckResultEvent, and returns it.
     """
 
     def __call__(
@@ -521,6 +564,7 @@ class GuardServices:
     canonical_path_key: CanonicalPathKeyFn
     get_head_commit: GetHeadCommitFn
     get_changed_files: GetChangedFilesFn
+    is_tool_owned_event_path: IsToolOwnedEventPathFn
     write_event: WriteEventFn
     read_events: ReadEventsFn
     find_latest_task_start: FindLatestTaskStartFn
