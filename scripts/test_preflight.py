@@ -1,0 +1,71 @@
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from preflight import check, ROOT, REQUIRED
+
+
+class Gate(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.root = self.home/"agent-workflow"
+        shutil.copytree(ROOT/"bridge",self.root/"bridge",ignore=shutil.ignore_patterns("*.sqlite*"))
+        shutil.copytree(ROOT/"skills",self.root/"skills")
+        self.db = self.home/"messages.sqlite"
+        (self.root/".workflow-home").write_text("..")
+        env=patch.dict(os.environ,{"AGENT_WORKFLOW_HOME":str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        node=json.dumps(shutil.which("node"))
+        bridge=json.dumps(str(self.root/"bridge/bridge.mjs"))
+        self.gemini=self.home/".gemini/config"
+        for parent in (self.home/".codex",self.gemini):
+            for name in ("bridge-contact","bridge-collab"):
+                file=parent/"skills"/name/"SKILL.md"
+                file.parent.mkdir(parents=True)
+                s=(self.root/"skills"/name/"SKILL.md").read_text(encoding="utf8")
+                for key,f in [("WAIT","bridge/wait.mjs"),("MANAGER","View-Mail.cmd"),("CHECK","Preflight.cmd")]:
+                    s=s.replace("__BRIDGE_"+key+"__",str(self.root/f))
+                file.write_text(s,encoding="utf8")
+        (self.home/".codex/config.toml").write_text(f'[mcp_servers.agent_bridge]\ncommand={node}\nargs=[{bridge},"codex"]')
+        self.cfg=self.gemini/"mcp_config.json"
+        self.cfg.write_text(json.dumps({"mcpServers":{"agent_bridge":{"command":json.loads(node),"args":[json.loads(bridge),"gemini"]}}}))
+        db=sqlite3.connect(self.db)
+        db.executescript("CREATE TABLE messages(id,sender,body,thread,project,priority,status,sent,reply_to,acknowledged);CREATE TABLE bridge_stats(role,project,tool,outcome,ms);")
+        db.close()
+
+    def gate(self, **kw):
+        return check("codex","pilot",home=self.home,root=self.root,**kw)
+
+    def test_ready_and_no_side_effects(self):
+        before=self.db.read_bytes()
+        self.assertTrue(self.gate()["ok"])
+        self.assertEqual(self.db.read_bytes(),before)
+        self.assertFalse(self.gate(dev=True)["ok"])
+
+    def test_stale_and_conflict(self):
+        (self.gemini/"skills/bridge-contact/SKILL.md").write_text("stale")
+        old=self.gemini/"skills/gpt-bridge"
+        old.mkdir()
+        (old/"SKILL.md").touch()
+        cache=self.home/".gemini/antigravity/mcp/agent_bridge"
+        cache.mkdir(parents=True)
+        for name in REQUIRED:
+            (cache/(name+".json")).write_text("{}")
+        self.assertEqual(len(self.gate()["errors"]),3)
+
+    def test_wrong_role_and_missing_database(self):
+        self.cfg.write_text(self.cfg.read_text().replace('"gemini"','"codex"'))
+        self.db.unlink()
+        self.assertEqual(len(self.gate()["errors"]),2)
+        self.assertFalse(self.db.exists())
+
+
+if __name__=="__main__":
+    unittest.main()

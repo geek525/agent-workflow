@@ -12,9 +12,14 @@ const p3={
  'bridge-contact':'104deb16c3daf3045bff62d033535f18d7291fc33f7c96893132fc3de6a2eb37',
  'bridge-collab':'7217048b6c48dcc1fcdebaf09c7a8b0a2bb46842120edfaff1d516762ca22581'
 }
+const p4={
+  "bridge-collab": "d8802ad22ebcd9dcb0d38e79025fe2d93f489e0227c81d8ae1df224632599bef",
+  "bridge-contact": "2442e7787bd7fcdce01c9bd9c9637f459baa7b135eb35297178057328434deff"
+}
 const updates=[]
 for(const name of Object.keys(known)){
  const text=fs.readFileSync(join(root,'skills',name,'SKILL.md'),'utf8')
+  .replaceAll('__BRIDGE_CHECK__',()=>join(root,'Preflight.cmd'))
   .replaceAll('__BRIDGE_WAIT__',()=>join(root,'bridge','wait.mjs'))
   .replaceAll('__BRIDGE_MANAGER__',()=>join(root,'View-Mail.cmd'))
  if(!process.argv.includes('--sync-both')){console.log(text);continue}
@@ -22,7 +27,7 @@ for(const name of Object.keys(known)){
   const path=join(homedir(),parent,name,'SKILL.md')
   const before=fs.readFileSync(path,'utf8')
   if(before===text)continue
-  if(![known[name],p3[name]].includes(createHash('sha256').update(before).digest('hex')))
+  if(![known[name],p3[name],p4[name]].includes(createHash('sha256').update(before).digest('hex')))
    throw Error('Unexpected local edits, nothing written: '+path)
   updates.push({path,before,text})
  }
