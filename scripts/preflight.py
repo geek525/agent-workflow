@@ -109,7 +109,7 @@ def _has_always_on_frontmatter(text):
     return False
 
 
-def avg_worktree_rule_ok(home, project, repo=None):
+def agy_worktree_rule_ok(home, project, repo=None):
     names = {n for n in (project.strip(), Path(repo).resolve().name if repo else "") if n}
     if not names:
         return False
@@ -172,7 +172,7 @@ def check(role, project, dev=False, repo=None, tasks=None, events=None, root=ROO
         require("Reload Antigravity MCP schema",lambda: valid_schema([
             json.loads((cache/(name+".json")).read_text("utf-8-sig")) for name in REQUIRED]))
     else:
-        warnings.append("AVG schema cache unavailable; verify live tools in AVG")
+        warnings.append("AGY schema cache unavailable; verify live tools in AGY")
     if dev:
         repo = Path(repo or ".").resolve()
         require("Use the target Git repository root with a valid HEAD",
@@ -192,8 +192,8 @@ def check(role, project, dev=False, repo=None, tasks=None, events=None, root=ROO
         require("Check tasks.json and resolve Guard plan conflicts",lambda: tasks and Path(tasks).is_file()
                 and json.loads(run(guard,"plan",Path(tasks).resolve(),"--repo",repo,"--fail-on-conflict","--json"))["valid"])
         require(
-            f"Add an always_on AVG worktree write rule for '{project.strip()}' under ~/.gemini/config/rules/ and reload",
-            lambda: avg_worktree_rule_ok(home, project, repo),
+            f"Add an always_on AGY worktree write rule for '{project.strip()}' under ~/.gemini/config/rules/ and reload",
+            lambda: agy_worktree_rule_ok(home, project, repo),
         )
     return {"ok":not errors,"errors":errors,"warnings":warnings,"next":"verify live MCP" if not errors else "blocked"}
 
