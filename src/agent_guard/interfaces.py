@@ -7,10 +7,10 @@ FROZEN DURING STEP 2:
 
 Module export map (each module implements the matching Protocol signatures):
 - agent_guard.git_ops:
-    normalize_repo_path, canonical_path_key, get_head_commit, get_changed_files
+    is_repo_case_insensitive, normalize_repo_path, canonical_path_key,
+    get_head_commit, get_changed_files
 - agent_guard.events:
-    is_tool_owned_event_path, write_event, read_events,
-    find_latest_task_start, build_report
+    write_event, read_events, find_latest_task_start, build_report
 - agent_guard.planner:
     load_tasks_spec, analyze_plan
 - agent_guard.checker:
@@ -37,6 +37,10 @@ DEFAULT_CONFIG_REL_PATH: Final[str] = ".agent-guard/config.json"
 EXIT_OK: Final[int] = 0
 EXIT_GATE_FAILED: Final[int] = 1
 EXIT_ERROR: Final[int] = 2
+
+EMPTY_FROZEN_WARNING: Final[str] = (
+    "WARNING: frozen_files is empty; no contract files are protected."
+)
 
 # ---------------------------------------------------------------------------
 # Literal Types
@@ -89,7 +93,7 @@ class PathSecurityError(ValidationError):
 
 
 class GitError(AgentGuardError):
-    """Raised when a git subprocess fails or target is not a git repo."""
+    """Raised when a git subprocess fails, output is malformed, or target is not a git repo."""
 
 
 class StateError(AgentGuardError):
@@ -122,7 +126,7 @@ class TaskSpec:
 
 @dataclass(frozen=True)
 class TasksConfig:
-    """Validated tasks.json configuration merged with optional repo config.
+    """Validated tasks.json merged additively with optional repo config.
 
     Optional repo-level default config (`.agent-guard/config.json`):
         {
@@ -130,22 +134,15 @@ class TasksConfig:
           "frozen_files": ["src/agent_guard/interfaces.py"]
         }
 
-    Minimal tasks.json input example:
-        {
-          "schema_version": 1,
-          "frozen_files": ["src/agent_guard/interfaces.py"],
-          "tasks": [
-            {
-              "task_id": "t1",
-              "reads": ["src/agent_guard/interfaces.py"],
-              "writes": ["src/agent_guard/planner.py"],
-              "depends_on": []
-            }
-          ]
-        }
-
-    Note: If `frozen_files` is empty after merging repo config and tasks.json,
-    callers MUST explicitly warn that no contract files are protected.
+    Additive-only merge semantics:
+    - When `.agent-guard/config.json` exists under `repo_root`, its `frozen_files`
+      are merged additively with tasks.json `frozen_files` (tasks.json cannot
+      clear or override repo-level frozen files), AND `.agent-guard/config.json`
+      itself is automatically included in `frozen_files`.
+    - Case-colliding duplicate paths (e.g. `src/A.py` and `src/a.py`) are
+      rejected with ValidationError.
+    - If effective `frozen_files` is empty, callers MUST emit
+      EMPTY_FROZEN_WARNING to stderr (and in --json `warnings`).
     """
 
     schema_version: int
@@ -192,10 +189,14 @@ class PlanResult:
 
 @dataclass(frozen=True)
 class ChangedFile:
-    """Normalized changed path collected from git diff + git status (deduplicated).
+    """Normalized changed entry collected from git diff + git status.
 
-    For renames and copies, `path` is the destination path and `orig_path` is
-    the source path; BOTH MUST be checked against frozen_files and writes.
+    Semantics (Option 3B):
+    - `kind == "renamed"`: BOTH `orig_path` (deleted source) and `path`
+      (created destination) MUST be checked against frozen_files and writes.
+    - `kind == "copied"`: ONLY `path` (created destination) is checked against
+      frozen_files and writes (source was not mutated; if source was also
+      modified/deleted, git reports its own change record).
 
     Example:
         ChangedFile(path="src/new_name.py", kind="renamed", orig_path="src/old_name.py")
@@ -355,13 +356,26 @@ class TestRunResult:
 # ---------------------------------------------------------------------------
 
 
+class IsRepoCaseInsensitiveFn(Protocol):
+    """Implemented as `agent_guard.git_ops.is_repo_case_insensitive`.
+
+    Probes whether the filesystem hosting `repo_root` is case-insensitive
+    (covering Windows NTFS and case-insensitive macOS APFS/HFS+).
+    """
+
+    def __call__(self, repo_root: Path) -> bool: ...
+
+
 class NormalizeRepoPathFn(Protocol):
     """Implemented as `agent_guard.git_ops.normalize_repo_path`.
 
+    Rejects empty strings, NUL bytes, absolute paths, Windows drive letters,
+    UNC prefixes, and `..` segments; normalizes to a repo-relative POSIX path;
+    and explicitly validates symlink components along the path so symlinks
+    cannot escape `repo_root` (even if the target file does not exist on disk).
     Input:  repo_root=Path("/repo"), raw_path="src\\agent_guard\\./cli.py"
     Output: "src/agent_guard/cli.py"
-    Raises: PathSecurityError on empty, NUL, drive/UNC escape, `..` escape,
-            or symlink escaping repo_root.
+    Raises: PathSecurityError.
     """
 
     def __call__(self, repo_root: Path, raw_path: str) -> str: ...
@@ -394,38 +408,18 @@ class GetHeadCommitFn(Protocol):
 class GetChangedFilesFn(Protocol):
     """Implemented as `agent_guard.git_ops.get_changed_files`.
 
-    Combines `git diff --name-status -z <base_commit>` and
+    Independently parses `git diff --name-status -z <base_commit>` and
     `git status --porcelain=v2 -z --untracked-files=all` using strict NUL and
-    fixed-field-count parsing (safe for spaces, newlines, non-ASCII), and
-    deduplicates entries that appear in both commands.
-    Input:  repo_root=Path("/repo"), base_commit="0123..."
-    Output: (ChangedFile(path="src/a.py", kind="modified"), ...)
-    Raises: GitError on git failure; PathSecurityError on path escape.
+    fixed-field-count parsing (safe for spaces, newlines, non-ASCII), then
+    merges records without dropping rename `orig_path` or distinct change
+    states. Raises GitError on any unrecognized status or malformed record
+    (never silently skips).
+    Raises: GitError on git/parse failure; PathSecurityError on path escape.
     """
 
     def __call__(
         self, repo_root: Path, base_commit: str
     ) -> tuple[ChangedFile, ...]: ...
-
-
-class IsToolOwnedEventPathFn(Protocol):
-    """Implemented as `agent_guard.events.is_tool_owned_event_path`.
-
-    Returns True ONLY when `posix_rel_path` is a direct child of
-    `events_rel_dir` matching the tool's own event or temp file naming pattern:
-      - `<YYYYMMDDTHHMMSSffffffZ>_<8hex>.json`
-      - `.tmp_<YYYYMMDDTHHMMSSffffffZ>_<8hex>.json`
-    Arbitrary files under `.agent-guard/` (including `.agent-guard/config.json`,
-    nested subdirectories, or unrelated files in events_dir) MUST return False.
-    """
-
-    def __call__(
-        self,
-        posix_rel_path: str,
-        events_rel_dir: str = EVENTS_REL_DIR,
-        *,
-        case_insensitive: bool | None = None,
-    ) -> bool: ...
 
 
 class WriteEventFn(Protocol):
@@ -473,10 +467,11 @@ class LoadTasksSpecFn(Protocol):
     """Implemented as `agent_guard.planner.load_tasks_spec`.
 
     Loads and validates tasks.json (schema, unique task_id, valid depends_on,
-    safe repo-relative paths). When `repo_root` is provided and
-    `.agent-guard/config.json` exists, merges repo-level `frozen_files` with
-    tasks.json `frozen_files` using unified path normalization and case rules.
-    Rejects any task whose `writes` overlaps the merged `frozen_files`.
+    safe repo-relative paths, no case-colliding duplicate paths). When
+    `repo_root` is provided and `.agent-guard/config.json` exists, merges
+    repo-level `frozen_files` additively (cannot be cleared by tasks.json) and
+    automatically freezes `.agent-guard/config.json` itself. Rejects any task
+    whose `writes` overlaps the merged `frozen_files`.
     Raises: ValidationError / PathSecurityError.
     """
 
@@ -504,7 +499,8 @@ class AnalyzePlanFn(Protocol):
 class RunTestsFn(Protocol):
     """Implemented as `agent_guard.checker.run_pytest`.
 
-    Runs pytest in `repo_root` and returns TestRunResult.
+    Runs pytest in `repo_root` and returns TestRunResult (summary capped to
+    concise tail lines on failure).
     """
 
     def __call__(
@@ -515,12 +511,12 @@ class RunTestsFn(Protocol):
 class RunCheckFn(Protocol):
     """Implemented as `agent_guard.checker.run_check`.
 
-    Verifies all changed paths since task_start.base_commit (including BOTH
-    `path` and `orig_path` for renames/copies, deduplicated) against merged
-    `frozen_files` and task `writes` whitelist. Only excludes tool-owned event
-    and temp files inside events_dir when they are NOT explicitly listed in
-    `frozen_files` or `task.writes`. Optionally runs pytest, persists
-    CheckResultEvent, and returns it.
+    Verifies all changed entries since task_start.base_commit against merged
+    `frozen_files` and task `writes` whitelist with NO filename-based
+    auto-exemption (event directories must be gitignored or outside repo).
+    Option 3B: `renamed` checks BOTH `orig_path` and `path`; `copied` checks
+    `path` only. Optionally runs pytest, persists CheckResultEvent, and
+    returns it.
     """
 
     def __call__(
@@ -560,11 +556,11 @@ class CliMainFn(Protocol):
 class GuardServices:
     """Dependency bundle for checker/cli unit testing and lazy runtime wiring."""
 
+    is_repo_case_insensitive: IsRepoCaseInsensitiveFn
     normalize_repo_path: NormalizeRepoPathFn
     canonical_path_key: CanonicalPathKeyFn
     get_head_commit: GetHeadCommitFn
     get_changed_files: GetChangedFilesFn
-    is_tool_owned_event_path: IsToolOwnedEventPathFn
     write_event: WriteEventFn
     read_events: ReadEventsFn
     find_latest_task_start: FindLatestTaskStartFn

@@ -11,8 +11,8 @@ build/
 .venv/
 venv/
 
-# agent-guard local runtime events
-.agent-guard/
+# agent-guard runtime events (keep .agent-guard/config.json trackable)
+.agent-guard/events/
 
 # OS / IDE
 .DS_Store

@@ -1,19 +1,18 @@
 # agent-guard v0.1 架构
 
 ## 1. 边界
-无守护进程的多 Agent CLI 质检观测工具（纯 Python 标准库）。隔离靠 `git worktree`；仅做 `plan`/`start`/`check`/`finish`/`report`。暂缓 LPT、AST 锁、文档同步、租约锁、甘特图与效率指标。
+多 Agent CLI 质检观测工具（无守护进程、纯 Python 标准库）。隔离靠 `git worktree`；仅实现 `plan`/`start`/`check`/`finish`/`report`。暂缓 LPT、AST 锁、文档同步、租约锁、甘特图与效率指标。
 
 ## 2. 模块（单向依赖 `interfaces.py`）
 - `interfaces.py`（冻结）：数据类、异常、常量、协议与 `GuardServices`。
-- `planner.py`：合并 `.agent-guard/config.json` 与 `tasks.json`，检环、冲突并分组。
-- `git_ops.py`：路径规范化、取 `HEAD`、`diff -z` + `status -z` 解析并去重。
-- `events.py`：独立 JSON 原子落盘、容错读、识别自有事件与 `report` 聚合。
-- `checker.py` + `cli.py`：门禁与 CLI，借 `GuardServices` 独立单测。
+- `planner.py`：只增不减合并 `.agent-guard/config.json`（存在即默认冻结）与 `tasks.json`，禁大小写重名，检环、冲突并分组。
+- `git_ops.py`：相对 POSIX 路径与符号链接安全校验、探测文件系统大小写、独立解析 `diff -z` 与 `status -z`（畸形报错）并合并。
+- `events.py`：独立 JSON 原子落盘、容错读与 `report` 聚合。
+- `checker.py` + `cli.py`：门禁与 CLI（`plan`/`check` 支持 `--json`，空冻结警告输出 `stderr`），借 `GuardServices` 独立单测。
 
-## 3. 数据流与安全
-- `plan`（空 `frozen_files` 告警）→ `start` 记 `base_commit` → `check` 查重命名/复制双路径，仅忽略未列冻结/白名单的自有事件/临时文件，先冻结后 `writes`，可选 `pytest` → `finish` → `report` 输出耗时、失败与事件。
-- 事件：`.agent-guard/events/<ts>_<rand>.json`（`schema_version=1`），`.tmp_*` + `os.replace`，读容错。
-- 路径：限仓库内（防盘符/UNC/`..`/符号链接），POSIX 路径；Windows 用 `casefold()`。
+## 3. 安全约定
+- 重命名 `R` 查两端，复制 `C` 仅查目标；不做文件名自动豁免（事件目录由 `.gitignore` 或仓外 `--events-dir` 隔离）。
+- 事件：`<events_dir>/<ts>_<rand>.json`（`schema_version=1`），`.tmp_*` + `os.replace`。
 
 ## 4. 错误与退出码
 `AgentGuardError`：`ValidationError`（`CycleError`/`PathSecurityError`）、`GitError`、`StateError`。
