@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# agent-guard local runtime events
+.agent-guard/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
