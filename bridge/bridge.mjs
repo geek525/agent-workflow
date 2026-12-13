@@ -1,16 +1,20 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createInterface } from 'node:readline'
-import { fileURLToPath } from 'node:url'
+import {database,home} from './runtime.mjs'
+import {mkdirSync} from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const me = process.argv[2]
 if (!['codex','gemini'].includes(me)) throw Error('Expected codex or gemini')
 const peer = me === 'codex' ? 'gemini' : 'codex'
-const db = new DatabaseSync(process.argv[3] ?? fileURLToPath(new URL('messages.sqlite', import.meta.url)))
+if(!process.argv[3])mkdirSync(home,{recursive:true})
+const db = new DatabaseSync(process.argv[3] ?? database)
 db.exec(`PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS messages(
  id INTEGER PRIMARY KEY, sender TEXT NOT NULL, thread TEXT NOT NULL,
  body TEXT NOT NULL, sent TEXT DEFAULT CURRENT_TIMESTAMP, acknowledged TEXT);
+CREATE TABLE IF NOT EXISTS bridge_stats(
+ at TEXT DEFAULT CURRENT_TIMESTAMP, project TEXT, role TEXT, tool TEXT, outcome TEXT, ms INTEGER);
 CREATE INDEX IF NOT EXISTS inbox ON messages(sender,acknowledged,id);`)
 
 db.exec('BEGIN IMMEDIATE')
@@ -98,6 +102,12 @@ async function call(name,a,signal) {
   }
  }
 }
+// Only operational metadata. A statistics error must not turn a successful send into a retry.
+const record=db.prepare('INSERT INTO bridge_stats(project,role,tool,outcome,ms) VALUES(?,?,?,?,?)')
+function metric(project,tool,outcome,start){
+ try{record.run(project,me,tool,outcome,Math.round(performance.now()-start))}
+ catch{console.error('Bridge statistics unavailable')}
+}
 const pending=new Map()
 const write=obj=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...obj})+'\n')
 const versions=['2025-11-25','2025-06-18','2025-03-26','2024-11-05']
@@ -121,12 +131,16 @@ async function handle(line) {
  if(!tool) return fail(-32602,'Unknown tool')
  const args=p.arguments===undefined?{}:p.arguments
  try {validate(tool.inputSchema,args)} catch(e){return fail(-32602,e.message)}
+ const start=performance.now()
+ const project=args.project?.trim() ?? 'default'
  const controller=new AbortController()
  pending.set(id,controller)
  try {
   const result=await call(tool.name,args,controller.signal)
+  metric(project,tool.name,result.reused?'reused':Array.isArray(result)&&!result.length?'empty':'ok',start)
   ok({content:[{type:'text',text:JSON.stringify(result)}]})
  } catch(e) {
+  if(!controller.signal.aborted) metric(project,tool.name,'error',start)
   if(!controller.signal.aborted) ok({isError:true,content:[{type:'text',text:e.message}]})
  } finally { pending.delete(id) }
 }

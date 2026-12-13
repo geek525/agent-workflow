@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite'
 import {setTimeout as pause} from 'node:timers/promises'
-import {join} from 'node:path'
+import {database} from './runtime.mjs'
 
 const [role,project,topic='*',duration='1800',after='0']=process.argv.slice(2)
 const seconds=Number(duration),cursor=Number(after)
@@ -8,7 +8,7 @@ if(!['codex','gemini'].includes(role)||!project?.trim()||!topic.trim()||
    !Number.isInteger(seconds)||seconds<1||seconds>3600||!Number.isSafeInteger(cursor)||cursor<0)
  throw Error('Usage: node wait.mjs codex|gemini project [thread|*] [seconds 1..3600] [after]')
 const sender=role==='codex'?'gemini':'codex'
-const db=new DatabaseSync(join(import.meta.dirname,'messages.sqlite'),{readOnly:true})
+const db=new DatabaseSync(database,{readOnly:true})
 try{
  db.exec('PRAGMA busy_timeout=1000')
  const query=db.prepare(`SELECT id FROM messages WHERE project=? AND sender=? AND acknowledged IS NULL

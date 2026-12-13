@@ -1,6 +1,6 @@
 ---
 name: bridge-contact
-description: 用户要求“找基米”“找 Gemini”“找GPT”“找 Codex”、单次讨论或查回复时，用 agent_bridge 直接联系另一端主会话。
+description: 用户说“找基米”“问问基米”“找 Gemini”“找GPT”“找 Codex”或要求通过信箱单次讨论、查回复时使用。
 ---
 
 # 发起协作

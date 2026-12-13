@@ -3,5 +3,7 @@
 项目只使用两份双端共用的协作规则。请直接读取对应文件。
 
 - 找基米、找 Gemini、找GPT、单次联系或查回复时，按 skills/bridge-contact/SKILL.md 操作。
-- 协作基米、协作GPT、协作模式以及停止或结束协作时，按 skills/bridge-collab/SKILL.md 操作。本地等待脚本位于项目根目录。
+- 协作基米、协作GPT、协作模式以及停止或结束协作时，按 skills/bridge-collab/SKILL.md 操作。__BRIDGE_WAIT__ 指本仓库 bridge/wait.mjs 的绝对路径。
 - 引用、配置、测试口令不触发通信。仅主会话使用自己的身份，不切换角色。
+
+Guard MVP 保持原样，新增字段只能在独立扩展层讨论。工作流见 skills/bridge-collab/SKILL.md。

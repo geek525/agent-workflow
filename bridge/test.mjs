@@ -109,9 +109,9 @@ import {DatabaseSync} from 'node:sqlite'
 test('local skill and Codex CLI in isolated directory',()=>{
  const dir=mkdtempSync(join(tmpdir(),'bridge-skill-'))
  try{
-  for(const file of ['bridge.mjs','install-skill.mjs','mailbox.mjs','wait.mjs'])
+  for(const file of ['bridge.mjs','install-skill.mjs','mailbox.mjs','wait.mjs','runtime.mjs','report.mjs'])
    fs.copyFileSync(join(import.meta.dirname,file),join(dir,file))
-  const options={cwd:dir,env:{...process.env,HOME:dir,USERPROFILE:dir},encoding:'utf8'}
+  const options={cwd:dir,env:{...process.env,AGENT_WORKFLOW_HOME:dir,HOME:dir,USERPROFILE:dir},encoding:'utf8'}
   fs.cpSync(join(import.meta.dirname,'..','skills'),join(dir,'skills'),{recursive:true})
   const preview=execFileSync(process.execPath,['install-skill.mjs'],{encoding:'utf8',cwd:import.meta.dirname})
   assert.equal((preview.match(/^name: bridge-/gm)||[]).length,2)
@@ -121,6 +121,10 @@ test('local skill and Codex CLI in isolated directory',()=>{
   const query={project:'example',thread:'topic'}
   assert.equal(call('send',{...query,body:'你好'}).sender,'codex')
   assert.equal(call('history',query)[0].body,'你好')
+  const stats=JSON.parse(execFileSync(process.execPath,['report.mjs','example'],options))
+  assert.equal(stats.messages.messages,1)
+  assert.equal(stats.stats.length,2)
+  assert.ok(!JSON.stringify(stats).includes('你好'))
   const db=new DatabaseSync(join(dir,'messages.sqlite'))
   const insert=db.prepare("INSERT INTO messages(sender,project,thread,body) VALUES('gemini',?,?,?)")
   insert.run('other','topic','wrong project')
