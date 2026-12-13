@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date
 
-FIELDS = "id,project,thread,sender,body,sent,status,reply_to,acknowledged,priority"
+FIELDS = "id,project,thread,sender,body,sent,status,reply_to,acknowledged,priority,session_id"
 
 
 def connect(path, write=False):
@@ -27,6 +27,8 @@ def read(path, project="", thread="", search="", before="", trash=False, page=0)
         fields = FIELDS
         if not any(c[1] == "priority" for c in db.execute(f"PRAGMA table_info({table})")):
             fields = FIELDS.replace(",priority", ", 'normal' AS priority")
+        if not any(c[1] == "session_id" for c in db.execute(f"PRAGMA table_info({table})")):
+            fields = fields.replace(",session_id", ", NULL AS session_id")
         projects = [r[0] for r in db.execute(f"SELECT DISTINCT project FROM {table} ORDER BY project")]
         topics = [r[0] for r in db.execute(
             f"SELECT DISTINCT thread FROM {table} WHERE (?='' OR project=?) ORDER BY thread",
@@ -73,8 +75,14 @@ def change(path, action, rows, allow_pending=False):
         if action == "trash":
             prepare_trash(db)
         for table in ("messages", "mail_trash"):
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                continue
             if not any(c[1] == "priority" for c in db.execute(f"PRAGMA table_info({table})")):
                 db.execute(f"ALTER TABLE {table} ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
+            if not any(c[1] == "session_id" for c in db.execute(f"PRAGMA table_info({table})")):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN session_id INTEGER")
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (source,)).fetchone():
+            raise ValueError("信件状态有变化，已取消整个操作，请刷新后重试。")
         for row in rows:
             mid = row["id"]
             current = db.execute(f"SELECT {FIELDS} FROM {source} WHERE id=?", (mid,)).fetchone()
@@ -96,7 +104,7 @@ def export(path, rows):
     elif path.suffix.lower() == ".md":
         parts = ["# Agent Workflow 通信记录（UTC）"]
         for r in records:
-            meta = f"{r['project']} / {r['thread']} · {r['status'] or '—'} · {r['priority']} · 回复 #{r['reply_to'] or '—'}"
+            meta = f"{r['project']} / {r['thread']} · {r['status'] or '—'} · {r['priority']} · 会话 {r['session_id'] or '—'} · 回复 #{r['reply_to'] or '—'}"
             lines = (meta + "\n\n" + r["body"]).splitlines()
             parts.append(f"## #{r['id']} · {r['sender']} · {r['sent']}\n\n" +
                          "\n".join("    " + line for line in lines))

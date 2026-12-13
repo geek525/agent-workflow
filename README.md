@@ -1,6 +1,6 @@
 # Agent Workflow
 
-本仓库保留 agent-guard 的完整 main 历史。guard/ 对应原始提交 7fa74a0，bridge/ 是 Node.js 24 的本地 MCP 信箱。项目级目标是试用、记录和复盘，P3 尚未开始。不要为 Guard MVP 添加字段。
+本仓库保留 agent-guard 的完整 main 历史。guard/ 对应原始提交 7fa74a0，bridge/ 是 Node.js 24 的本地 MCP 信箱（当前 2.2.0，支持共享协作会话、收信模式、消息优先级与本地预检）。Guard v0.1 MVP 保持原样，不新增字段。
 
 ## 本机入口
 

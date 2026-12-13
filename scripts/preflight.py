@@ -11,8 +11,11 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIRED = {"send": {"project","priority","reply_to","status"},
-            "inbox": {"project","mode","delay_seconds"}, "history": {"project"}, "ack": {"project","id"}}
+REQUIRED = {"collaboration":{"project","action","session_id"},
+            "send":{"session_id","project","priority","reply_to","status"},
+            "inbox":{"session_id","project","mode","delay_seconds"},
+            "history":{"session_id","project"},
+            "ack":{"project","id"}}
 
 
 def run(*cmd, stdin=None, env=None):
@@ -25,6 +28,7 @@ def valid_schema(schemas):
     props = {s["name"]: s.get("inputSchema", s.get("parameters", {})).get("properties", {})
              for s in schemas}
     return (all(keys <= props.get(name, {}).keys() for name, keys in REQUIRED.items())
+            and {"join","status","leave"} <= set(props["collaboration"]["action"].get("enum", []))
             and {"working","discussion"} <= set(props["inbox"]["mode"].get("enum", []))
             and {"urgent","normal","low"} <= set(props["send"]["priority"].get("enum", [])))
 
@@ -64,7 +68,8 @@ def db_ok(root, home):
             return False
         db.execute("BEGIN IMMEDIATE")
         try:
-            db.execute("SELECT id,sender,body,thread,project,priority,status,sent,reply_to,acknowledged FROM messages LIMIT 0")
+            db.execute("SELECT id,sender,body,thread,project,priority,status,sent,reply_to,acknowledged,session_id FROM messages LIMIT 0")
+            db.execute("SELECT session_id,project,codex,gemini,final_id,deadline,state FROM session_state LIMIT 0")
             db.execute("SELECT role,project,tool,outcome,ms FROM bridge_stats LIMIT 0")
         finally:
             db.rollback()

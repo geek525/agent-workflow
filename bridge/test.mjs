@@ -32,7 +32,7 @@ test('two MCP processes and offline delivery',{timeout:15000},async t=>{
   clients.push(c)
   assert.equal((await rpc('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:role,version:'1'}})).protocolVersion,'2025-06-18')
   child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-  assert.equal((await rpc('tools/list')).tools.length,4)
+  assert.equal((await rpc('tools/list')).tools.length,5)
   return c
  }
  const legacy=new DatabaseSync(join(dir,'test.db'))
@@ -109,7 +109,7 @@ import {DatabaseSync} from 'node:sqlite'
 test('local skill and Codex CLI in isolated directory',()=>{
  const dir=mkdtempSync(join(tmpdir(),'bridge-skill-'))
  try{
-  for(const file of ['bridge.mjs','install-skill.mjs','mailbox.mjs','wait.mjs','runtime.mjs','report.mjs'])
+  for(const file of ['bridge.mjs','install-skill.mjs','mailbox.mjs','wait.mjs','runtime.mjs','session.mjs','report.mjs'])
    fs.copyFileSync(join(import.meta.dirname,file),join(dir,file))
   const options={cwd:dir,env:{...process.env,AGENT_WORKFLOW_HOME:dir,HOME:dir,USERPROFILE:dir},encoding:'utf8'}
   fs.cpSync(join(import.meta.dirname,'..','skills'),join(dir,'skills'),{recursive:true})

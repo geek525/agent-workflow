@@ -37,7 +37,11 @@ class Gate(unittest.TestCase):
         self.cfg=self.gemini/"mcp_config.json"
         self.cfg.write_text(json.dumps({"mcpServers":{"agent_bridge":{"command":json.loads(node),"args":[json.loads(bridge),"gemini"]}}}))
         db=sqlite3.connect(self.db)
-        db.executescript("CREATE TABLE messages(id,sender,body,thread,project,priority,status,sent,reply_to,acknowledged);CREATE TABLE bridge_stats(role,project,tool,outcome,ms);")
+        db.executescript("""
+            CREATE TABLE messages(id,sender,body,thread,project,priority,status,sent,reply_to,acknowledged,session_id);
+            CREATE TABLE bridge_stats(role,project,tool,outcome,ms);
+            CREATE VIEW session_state AS SELECT 1 AS session_id,'pilot' AS project,1 AS codex,1 AS gemini,NULL AS final_id,NULL AS deadline,'paired' AS state;
+        """)
         db.close()
 
     def gate(self, **kw):
@@ -65,6 +69,14 @@ class Gate(unittest.TestCase):
         self.db.unlink()
         self.assertEqual(len(self.gate()["errors"]),2)
         self.assertFalse(self.db.exists())
+
+    def test_pre_session_schema_blocked(self):
+        db=sqlite3.connect(self.db)
+        db.executescript("DROP VIEW session_state;")
+        db.close()
+        res=self.gate()
+        self.assertFalse(res["ok"])
+        self.assertTrue(any("schema" in e for e in res["errors"]))
 
 
 if __name__=="__main__":

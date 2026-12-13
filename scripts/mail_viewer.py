@@ -191,6 +191,8 @@ class Viewer:
         content = "选择信件查看正文。按 Ctrl 或 Shift 多选，Ctrl+A 选择本页。"
         if r:
             parent = f"  ·  回复 #{r['reply_to']}" if r['reply_to'] else ""
+            if r["session_id"] is not None:
+                parent += f"  ·  会话 #{r['session_id']}"
             removed = f"  ·  删除于 {r['removed']}" if self.trash else ""
             content = f"#{r['id']}  {r['sender']}  ·  {r['project']} / {r['thread']}{parent}{removed}\n\n{r['body']}"
         self.body.configure(state="normal")

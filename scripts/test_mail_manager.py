@@ -54,16 +54,26 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 3)
         self.assertFalse(self.rows(trash=True))
 
-    def test_priority_survives_restore(self):
+    def test_priority_and_session_id_survive_restore(self):
         self.assertEqual(self.rows()[0]["priority"], "normal")
+        self.assertIsNone(self.rows()[0]["session_id"])
         with sqlite3.connect(self.file) as db:
             db.execute("ALTER TABLE messages ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
-            db.execute("UPDATE messages SET priority='urgent' WHERE id=3")
+            db.execute("ALTER TABLE messages ADD COLUMN session_id INTEGER")
+            db.execute("UPDATE messages SET priority='urgent', session_id=7 WHERE id=3")
         db.close()
         change(self.file, "trash", self.rows(project="B"))
-        self.assertEqual(self.rows(trash=True)[0]["priority"], "urgent")
+        trashed = self.rows(trash=True)[0]
+        self.assertEqual(trashed["priority"], "urgent")
+        self.assertEqual(trashed["session_id"], 7)
         change(self.file, "restore", self.rows(trash=True))
-        self.assertEqual(self.rows(project="B")[0]["priority"], "urgent")
+        restored = self.rows(project="B")[0]
+        self.assertEqual(restored["priority"], "urgent")
+        self.assertEqual(restored["session_id"], 7)
+
+    def test_restore_without_trash_table_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            change(self.file, "restore", self.rows(project="B"))
 
     def test_exports(self):
         for suffix in (".md", ".json"):
@@ -74,6 +84,9 @@ class ManagerTests(unittest.TestCase):
             self.assertNotIn("demo", data)
             if suffix == ".json":
                 self.assertEqual(json.loads(data)[1]["reply_to"], 1)
+                self.assertIsNone(json.loads(data)[1]["session_id"])
+            else:
+                self.assertIn("会话 —", data)
             with self.assertRaises(FileExistsError):
                 export(path, self.rows())
 
