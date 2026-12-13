@@ -88,9 +88,11 @@ pip install -e C:\path\to\agent-guard
 
 为防止伪造文件名绕过门禁，`agent-guard` **不做基于文件名的事件目录自动豁免**。请在目标仓库选择以下两种方式之一隔离事件文件：
 
-1. 在目标仓库 `.gitignore` 中**仅忽略事件目录**（保留 `.agent-guard/config.json` 受 Git 跟踪）：
+1. 在目标仓库 `.gitignore` 中**仅忽略事件目录**（保留 `.agent-guard/config.json` 受 Git 跟踪）；若使用 `check --run-tests` 跑 Python 测试，也请一并在目标仓库 `.gitignore` 中忽略 `.pytest_cache/` 与 `__pycache__/`，避免测试生成的缓存被门禁判为未授权新增文件：
    ```gitignore
    .agent-guard/events/
+   .pytest_cache/
+   __pycache__/
    ```
 2. **（多 `git worktree` 推荐）** 通过环境变量 `AGENT_GUARD_EVENTS_DIR` 或 `--events-dir <仓外共享目录>` 把所有并行工作副本的事件统一写到仓库外同一个目录。
 
