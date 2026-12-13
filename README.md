@@ -22,6 +22,6 @@
 
 双击 Sync-Skills.cmd 更新已知版本的两端技能并验证本地设置。未识别的改动不会被覆盖。重新打开技能会话后，启动持续协作时先运行 Preflight.cmd codex PROJECT 或 Preflight.cmd gemini PROJECT。脚本依赖 Python 3.11+、Node 24+，以退出码 0 且 JSON ok=true 为通过条件。失败时不启动协作。检查不发信、不确认消息，模拟 MCP 探测使用临时数据库，实际数据库只在可写检查中短暂获取写锁后回滚。
 
-开发前加 --dev --repo REPO --tasks TASKS --events EVENTS。指定 Git 根目录、任务清单和已有的仓外可写事件目录。失败阻止并行写入，不影响讨论。
+开发前加 --dev --repo REPO --tasks TASKS --events EVENTS。指定 Git 根目录、任务清单和已有的仓外可写事件目录；同时强检本机 Antigravity 全局规则目录（~/.gemini/config/rules/ 或全局 GEMINI.md/AGENTS.md）是否已配置当前项目的 git worktree 写授权规则。失败阻止并行写入，不影响讨论。
 
 脚本验证本机已知配置、安装文件、存储和本地工具能力；可用时核对 Antigravity 缓存。不能证明对端在线、实时进程版本或用户授权。每端需在启动时核对自身实际工具并成功完成首次非阻塞收信。只有技能引导的协作受此门禁控制，单次发信、诊断和信箱管理仍可独立使用。静默规则减少助手输出，不控制客户端原生工具卡片及权限弹窗。

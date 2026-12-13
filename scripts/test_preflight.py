@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from preflight import check, ROOT, REQUIRED
+from preflight import check, avg_worktree_rule_ok, ROOT, REQUIRED
 
 
 class Gate(unittest.TestCase):
@@ -77,6 +77,31 @@ class Gate(unittest.TestCase):
         res=self.gate()
         self.assertFalse(res["ok"])
         self.assertTrue(any("schema" in e for e in res["errors"]))
+
+    def test_avg_worktree_rule_required_only_in_dev_and_local_global_rules(self):
+        # Discussion mode passes without any AVG worktree rule
+        self.assertTrue(self.gate()["ok"])
+        # Dev mode blocks when missing
+        dev_res = self.gate(dev=True)
+        self.assertFalse(dev_res["ok"])
+        self.assertTrue(any("worktree write rule" in e for e in dev_res["errors"]))
+        # Repo-local AGENTS.md must NOT satisfy user-local AVG rule check
+        (self.root/"AGENTS.md").write_text("pilot worktree gemini/* 授权", encoding="utf8")
+        self.assertFalse(avg_worktree_rule_ok(self.home, "pilot", self.root))
+        # Rule under ~/.gemini/config/rules without always_on frontmatter is rejected
+        rules = self.gemini/"rules"
+        rules.mkdir(parents=True)
+        rule_file = rules/"pilot-worktree.md"
+        rule_file.write_text("# pilot\nworktree gemini/* 授权\n", encoding="utf8")
+        self.assertFalse(avg_worktree_rule_ok(self.home, "pilot", self.root))
+        # Always-on rule for a different project (including substring mismatch) is rejected
+        rule_file.write_text("---\ntrigger: always_on\n---\npilot-extra worktree gemini/* 授权\n", encoding="utf8")
+        self.assertFalse(avg_worktree_rule_ok(self.home, "pilot", self.root))
+        # Always-on rule matching current project + worktree + write authorization passes
+        rule_file.write_text("---\ntrigger: always_on\n---\npilot worktree gemini/* 授权\n", encoding="utf8")
+        self.assertTrue(avg_worktree_rule_ok(self.home, "pilot", self.root))
+        dev_after = self.gate(dev=True)
+        self.assertFalse(any("worktree write rule" in e for e in dev_after["errors"]))
 
 
 if __name__=="__main__":

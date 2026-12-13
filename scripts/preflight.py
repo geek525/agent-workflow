@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -95,6 +96,48 @@ def skill_ok(root, folder, name):
     return expected.strip() == actual.strip() and "__BRIDGE_" not in actual
 
 
+def _has_always_on_frontmatter(text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return False
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped == "---":
+            return False
+        if re.match(r"^trigger\s*:\s*['\"]?always_on['\"]?\s*$", stripped, re.IGNORECASE):
+            return True
+    return False
+
+
+def avg_worktree_rule_ok(home, project, repo=None):
+    names = {n for n in (project.strip(), Path(repo).resolve().name if repo else "") if n}
+    if not names:
+        return False
+    candidates = []
+    rules_dir = home / ".gemini/config/rules"
+    if rules_dir.is_dir():
+        candidates.extend((p, True) for p in sorted(rules_dir.glob("*.md")) if p.is_file())
+    for rel in (".gemini/config/GEMINI.md", ".gemini/config/AGENTS.md", ".gemini/GEMINI.md", ".gemini/AGENTS.md"):
+        p = home / rel
+        if p.is_file():
+            candidates.append((p, False))
+    for path, needs_frontmatter in candidates:
+        try:
+            text = path.read_text("utf-8-sig")
+        except OSError:
+            continue
+        if needs_frontmatter and not _has_always_on_frontmatter(text):
+            continue
+        if not any(re.search(rf"(?<![A-Za-z0-9_-]){re.escape(n)}(?![A-Za-z0-9_-])", text, re.IGNORECASE) for n in names):
+            continue
+        if not re.search(r"worktree", text, re.IGNORECASE):
+            continue
+        if not re.search(r"(gemini/|授权|authoriz|allow)", text, re.IGNORECASE):
+            continue
+        return True
+    return False
+
+
 def check(role, project, dev=False, repo=None, tasks=None, events=None, root=ROOT, home=None):
     home = home or Path.home()
     errors = []
@@ -148,6 +191,10 @@ def check(role, project, dev=False, repo=None, tasks=None, events=None, root=ROO
         require("Set an existing writable absolute events directory outside the target repo",directory)
         require("Check tasks.json and resolve Guard plan conflicts",lambda: tasks and Path(tasks).is_file()
                 and json.loads(run(guard,"plan",Path(tasks).resolve(),"--repo",repo,"--fail-on-conflict","--json"))["valid"])
+        require(
+            f"Add an always_on AVG worktree write rule for '{project.strip()}' under ~/.gemini/config/rules/ and reload",
+            lambda: avg_worktree_rule_ok(home, project, repo),
+        )
     return {"ok":not errors,"errors":errors,"warnings":warnings,"next":"verify live MCP" if not errors else "blocked"}
 
 
