@@ -84,7 +84,7 @@ pip install -e C:\path\to\agent-guard
 }
 ```
 
-### 3. `.gitignore` 约定
+### 3. `.gitignore` 与事件目录配置
 
 为防止伪造文件名绕过门禁，`agent-guard` **不做基于文件名的事件目录自动豁免**。请在目标仓库选择以下两种方式之一隔离事件文件：
 
@@ -92,15 +92,26 @@ pip install -e C:\path\to\agent-guard
    ```gitignore
    .agent-guard/events/
    ```
-2. **（多 `git worktree` 推荐）** 通过 `--events-dir <仓外共享目录>` 把所有并行工作副本的事件统一写到仓库外同一个目录。
+2. **（多 `git worktree` 推荐）** 通过环境变量 `AGENT_GUARD_EVENTS_DIR` 或 `--events-dir <仓外共享目录>` 把所有并行工作副本的事件统一写到仓库外同一个目录。
+
+**事件目录解析优先级**（`start` / `check` / `finish` / `report` 统一遵循）：
+
+```text
+--events-dir 命令行参数  >  AGENT_GUARD_EVENTS_DIR 环境变量  >  默认 <repo>/.agent-guard/events
+```
+
+### 4. `tasks.json` 的存放建议
+
+- **推荐随基准分支提交**：在创建 `git worktree` 开工前，先把 `tasks.json` 提交到基准分支（如 `main`）。这样每个 worktree 的仓库根目录都自带同一份 `tasks.json`，`check` 默认读取 `<repo>/tasks.json`，无需每条命令额外传参，且子 Agent 若修改 `tasks.json` 也会直接被白名单门禁拦截。
+- **若放在仓库外部**：执行 `check` 时统一显式传入 `--tasks <外部路径>`（并确保并发执行期间不要修改该外部清单）。
 
 ---
 
 ## 5 条 CLI 命令速查
 
-所有命令均支持通用可选参数（放在子命令前后均可）：
+所有命令均支持通用可选参数（**放在子命令之前或之后均可**）：
 - `--repo <路径>`：目标 Git 仓库根目录（默认当前目录；**必须是 Git 工作区根目录，不可为子目录**）
-- `--events-dir <路径>`：事件存储目录（默认 `<repo>/.agent-guard/events`）
+- `--events-dir <路径>`：事件存储目录（覆盖 `AGENT_GUARD_EVENTS_DIR` 与默认 `<repo>/.agent-guard/events`）
 
 ### 1. `plan` — 校验任务单、检环、查冲突并分批
 
@@ -169,21 +180,26 @@ agent-guard report --json
 ## 多 `git worktree` 并行协作标准工作流
 
 ```powershell
-# 1. 主代理先在主仓库跑 plan 确认无冲突分组
-agent-guard --repo C:\work\study-digest plan C:\work\study-digest\tasks.json --fail-on-conflict --json
+# 0. 先把 .agent-guard/config.json、interfaces.py 和 tasks.json 提交到基准分支 main
+#    并在主仓库跑 plan 确认无冲突分组
+agent-guard plan tasks.json --fail-on-conflict --json
 
-# 2. 为并行子任务创建独立 git worktree，共享同一个仓外事件目录
-git -C C:\work\study-digest worktree add -b feat/t1 C:\work\wt-t1 main
-git -C C:\work\study-digest worktree add -b feat/t2 C:\work\wt-t2 main
+# 1. 为并行子任务创建独立 git worktree（每个 worktree 自动带有一致的 tasks.json）
+git worktree add -b feat/t1 C:\work\wt-t1 main
+git worktree add -b feat/t2 C:\work\wt-t2 main
 
-# 3. 各子代理在自己的 worktree 中执行 start -> 开发 -> check -> finish
-agent-guard --repo C:\work\wt-t1 --events-dir C:\work\events start t1 --agent worker-1
+# 2. 在启动子 Agent 的环境中设置一次共享仓外事件目录（后续命令免重复传 --events-dir）
+$env:AGENT_GUARD_EVENTS_DIR = "C:\work\events"
+
+# 3. 各子代理在自己的 worktree 根目录中执行 start -> 开发 -> check -> finish
+#    （以 wt-t1 为例；在 wt-t1 目录内运行时 --repo 可省略，也支持放在子命令前后）
+agent-guard start t1 --agent worker-1 --repo C:\work\wt-t1
 # ... 开发并自测 ...
-agent-guard --repo C:\work\wt-t1 --events-dir C:\work\events check --task t1 --run-tests --json
-agent-guard --repo C:\work\wt-t1 --events-dir C:\work\events finish t1 --status ok
+agent-guard check --task t1 --run-tests --json --repo C:\work\wt-t1
+agent-guard finish t1 --status ok --repo C:\work\wt-t1
 
-# 4. 全部合入主干后生成复盘报告
-agent-guard --events-dir C:\work\events report
+# 4. 全部合入主干后生成复盘报告（自动读取 AGENT_GUARD_EVENTS_DIR；需要时可用 --events-dir 临时覆盖）
+agent-guard report
 ```
 
 ---

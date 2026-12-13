@@ -1080,3 +1080,103 @@ def test_cli_check_uses_custom_services_run_check_and_plan_tasks_flag(
     assert "Check status: PASSED" in capsys.readouterr().out
 
 
+def test_cli_events_dir_env_var_precedence_and_flag_positions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify --events-dir > AGENT_GUARD_EVENTS_DIR > default and before/after subcommand flags."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    env_dir = tmp_path / "env-events"
+    cli_dir = tmp_path / "cli-events"
+
+    seen_write_dirs: list[Path] = []
+    seen_read_dirs: list[Path] = []
+    seen_repos: list[Path] = []
+
+    base = _make_stub_services()
+
+    def tracking_write(events_dir: Path, event: object) -> Path:
+        seen_write_dirs.append(events_dir)
+        return base.write_event(events_dir, event)  # type: ignore[arg-type]
+
+    def tracking_read(events_dir: Path) -> EventReadResult:
+        seen_read_dirs.append(events_dir)
+        return base.read_events(events_dir)
+
+    def tracking_head(repo_root: Path) -> str:
+        seen_repos.append(repo_root)
+        return base.get_head_commit(repo_root)
+
+    svc = GuardServices(
+        is_repo_case_insensitive=base.is_repo_case_insensitive,
+        normalize_repo_path=base.normalize_repo_path,
+        canonical_path_key=base.canonical_path_key,
+        get_head_commit=tracking_head,
+        get_changed_files=base.get_changed_files,
+        write_event=tracking_write,
+        read_events=tracking_read,
+        find_latest_task_start=base.find_latest_task_start,
+        build_report=base.build_report,
+        load_tasks_spec=base.load_tasks_spec,
+        analyze_plan=base.analyze_plan,
+        run_tests=base.run_tests,
+    )
+
+    # 1. Default (env unset): <repo>/.agent-guard/events; flags AFTER subcommand
+    monkeypatch.delenv("AGENT_GUARD_EVENTS_DIR", raising=False)
+    assert main(["start", "t1", "--agent", "w1", "--repo", str(repo_dir)], services=svc) == EXIT_OK
+    assert seen_repos[-1] == repo_dir.resolve()
+    assert seen_write_dirs[-1] == repo_dir.resolve() / ".agent-guard/events"
+
+    # 2. Blank env var falls back to default; flags BEFORE subcommand
+    monkeypatch.setenv("AGENT_GUARD_EVENTS_DIR", "   ")
+    assert main(["--repo", str(repo_dir), "report"], services=svc) == EXIT_OK
+    assert seen_read_dirs[-1] == repo_dir.resolve() / ".agent-guard/events"
+
+    # 3. AGENT_GUARD_EVENTS_DIR used when --events-dir omitted (start, finish, report)
+    monkeypatch.setenv("AGENT_GUARD_EVENTS_DIR", str(env_dir))
+    assert main(["start", "t1", "--agent", "w1", "--repo", str(repo_dir)], services=svc) == EXIT_OK
+    assert seen_write_dirs[-1] == env_dir.resolve()
+    assert main(["finish", "t1", "--status", "ok", "--repo", str(tmp_path / "nonexistent")], services=svc) == EXIT_OK
+    assert seen_write_dirs[-1] == env_dir.resolve()
+    assert main(["report"], services=svc) == EXIT_OK
+    assert seen_read_dirs[-1] == env_dir.resolve()
+
+    # 4. --events-dir overrides AGENT_GUARD_EVENTS_DIR both BEFORE and AFTER subcommand
+    assert (
+        main(
+            ["--events-dir", str(cli_dir), "start", "t1", "--agent", "w1", "--repo", str(repo_dir)],
+            services=svc,
+        )
+        == EXIT_OK
+    )
+    assert seen_write_dirs[-1] == cli_dir.resolve()
+
+    assert (
+        main(
+            ["report", "--events-dir", str(cli_dir)],
+            services=svc,
+        )
+        == EXIT_OK
+    )
+    assert seen_read_dirs[-1] == cli_dir.resolve()
+
+    # 5. plan & check accept --repo / --events-dir both before and after subcommand
+    tasks_file = repo_dir / "tasks.json"
+    assert main(["--repo", str(repo_dir), "plan", str(tasks_file)], services=svc) == EXIT_OK
+    assert main(["plan", str(tasks_file), "--repo", str(repo_dir)], services=svc) == EXIT_OK
+    assert (
+        main(
+            ["check", "--task", "t1", "--repo", str(repo_dir), "--events-dir", str(cli_dir)],
+            services=svc,
+        )
+        == EXIT_OK
+    )
+    assert seen_read_dirs[-1] == cli_dir.resolve()
+    assert seen_write_dirs[-1] == cli_dir.resolve()
+    capsys.readouterr()
+
+
+

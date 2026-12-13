@@ -900,3 +900,51 @@ def test_e2e_junction_reparse_tag_fallback_blocked_in_planner_and_git_ops(
     with pytest.raises(PathSecurityError):
         planner.load_tasks_spec(bad_tasks, repo_root=repo)
 
+
+def test_e2e_events_dir_env_var_and_after_subcommand_flags(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = _init_repo(tmp_path, ignore_events=False)
+    _write_tasks(
+        repo,
+        {
+            "schema_version": 1,
+            "tasks": [
+                {
+                    "task_id": "t1",
+                    "reads": ["src/interfaces.py"],
+                    "writes": ["src/module_a.py"],
+                    "depends_on": [],
+                }
+            ],
+        },
+    )
+    _git(repo, "add", "tasks.json")
+    _git(repo, "commit", "-m", "commit tasks.json on base branch")
+
+    shared_events = tmp_path / "env_shared_events"
+    override_events = tmp_path / "cli_override_events"
+    monkeypatch.setenv("AGENT_GUARD_EVENTS_DIR", str(shared_events))
+
+    # Flags AFTER subcommands, using AGENT_GUARD_EVENTS_DIR without passing --events-dir
+    assert main(["start", "t1", "--agent", "worker-1", "--repo", str(repo)]) == EXIT_OK
+    (repo / "src" / "module_a.py").write_text("VALUE = 77\n", encoding="utf-8")
+    assert main(["check", "--task", "t1", "--repo", str(repo), "--json"]) == EXIT_OK
+    assert main(["finish", "t1", "--status", "ok", "--repo", str(repo)]) == EXIT_OK
+    capsys.readouterr()
+
+    # report picks up AGENT_GUARD_EVENTS_DIR automatically
+    assert main(["report", "--json"]) == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["events"]) == 3
+    assert report["task_durations"][0]["task_id"] == "t1"
+    assert report["task_durations"][0]["status"] == "ok"
+
+    # Explicit --events-dir overrides AGENT_GUARD_EVENTS_DIR (empty dir -> 0 events)
+    assert main(["report", "--events-dir", str(override_events), "--json"]) == EXIT_OK
+    override_report = json.loads(capsys.readouterr().out)
+    assert override_report["events"] == []
+
+

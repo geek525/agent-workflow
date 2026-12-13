@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Final, Sequence
 
 from agent_guard import checker
 from agent_guard.interfaces import (
@@ -31,6 +32,9 @@ from agent_guard.interfaces import (
     TaskStartEvent,
     ValidationError,
 )
+
+
+EVENTS_DIR_ENV_VAR: Final[str] = "AGENT_GUARD_EVENTS_DIR"
 
 
 def _utc_now_iso() -> str:
@@ -72,7 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--events-dir",
         type=Path,
         default=argparse.SUPPRESS,
-        help="Path to events directory (defaults to <repo>/.agent-guard/events).",
+        help=(
+            "Path to events directory (precedence: --events-dir > "
+            "AGENT_GUARD_EVENTS_DIR > <repo>/.agent-guard/events)."
+        ),
     )
 
     parser = argparse.ArgumentParser(
@@ -89,7 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--events-dir",
         type=Path,
         default=None,
-        help="Path to events directory (defaults to <repo>/.agent-guard/events).",
+        help=(
+            "Path to events directory (precedence: --events-dir > "
+            "AGENT_GUARD_EVENTS_DIR > <repo>/.agent-guard/events)."
+        ),
     )
 
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -235,14 +245,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _resolve_repo_and_events(args: argparse.Namespace) -> tuple[Path, Path]:
+def _resolve_repo_and_events(args: argparse.Namespace) -> tuple[Path, Path, bool]:
+    """Resolve repo_root and events_dir with precedence: CLI > env > default."""
     repo_root = (args.repo if args.repo is not None else Path.cwd()).resolve()
-    events_dir = (
-        args.events_dir.resolve()
-        if args.events_dir is not None
-        else (repo_root / EVENTS_REL_DIR)
-    )
-    return repo_root, events_dir
+    if args.events_dir is not None:
+        return repo_root, args.events_dir.resolve(), True
+    env_events = os.environ.get(EVENTS_DIR_ENV_VAR, "").strip()
+    if env_events:
+        return repo_root, Path(env_events).resolve(), True
+    return repo_root, (repo_root / EVENTS_REL_DIR), False
 
 
 def _resolve_task_id(args: argparse.Namespace) -> str:
@@ -487,9 +498,11 @@ def _handle_finish(
     svc: GuardServices,
     repo_root: Path,
     events_dir: Path,
+    *,
+    events_dir_explicit: bool,
 ) -> int:
     task_id = _resolve_task_id(args)
-    if args.events_dir is None and not repo_root.is_dir():
+    if not events_dir_explicit and not repo_root.is_dir():
         raise StateError(
             f"Repository path does not exist or is not a directory: {repo_root}"
         )
@@ -638,7 +651,7 @@ def main(
     svc = services if services is not None else default_services()
 
     try:
-        repo_root, events_dir = _resolve_repo_and_events(args)
+        repo_root, events_dir, events_dir_explicit = _resolve_repo_and_events(args)
         if services is None and args.command in ("plan", "start", "check", "finish"):
             _reject_git_subdirectory(repo_root)
         if args.command == "plan":
@@ -648,7 +661,13 @@ def main(
         if args.command == "check":
             return _handle_check(args, svc, repo_root, events_dir)
         if args.command == "finish":
-            return _handle_finish(args, svc, repo_root, events_dir)
+            return _handle_finish(
+                args,
+                svc,
+                repo_root,
+                events_dir,
+                events_dir_explicit=events_dir_explicit,
+            )
         if args.command == "report":
             return _handle_report(args, svc, events_dir)
         raise ValidationError(f"Unknown command: {args.command}")
