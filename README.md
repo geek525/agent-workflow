@@ -1,27 +1,129 @@
 # Agent Workflow
 
-本仓库保留 agent-guard 的完整 main 历史。guard/ 对应原始提交 7fa74a0，bridge/ 是 Node.js 24 的本地 MCP 信箱（当前 2.2.0，支持共享协作会话、收信模式、消息优先级与本地预检）。Guard v0.1 MVP 保持原样，不新增字段。
+一个轻量级的本地 MCP 信箱与多 Agent 协作工具集，用于打通 **AGY (Antigravity)** 与 **Codex** 两个 Agent harness 之间的直接通信，减少人工在两个客户端之间来回复制粘贴的操作，提升多 Agent 讨论、交叉评审与并行开发的自动化程度。
 
-## 本机入口
+## 核心特点
 
-从桌面 agent-bridge 进入 agent-workflow。两个 MCP 客户端仍使用上级目录的 bridge.mjs，它转入本仓库的 bridge/bridge.mjs。现有配置和审批设置保持不变。切换版本时重新加载两端 agent_bridge 服务。已运行的旧进程不会自动更新。无需重跑安装器。
+- **纯本地、零外部服务**：基于 Node.js 24 内置 `node:sqlite` 的本地 SQLite（WAL 模式）共享信箱，不依赖中转服务器，消息仅留在本地。
+- **单次通信 + 共享协作会话**：
+  - `bridge-contact`：单次发信、提问、查看回复。
+  - `bridge-collab`：通过共享 `session_id` 建立双端协作会话，支持 `discussion` / `working` 收信模式、消息优先级、本地只读唤醒监听器（`bridge/wait.mjs`）以及 20 分钟自动超时收口。
+- **低噪音与安全边界**：
+  - 信箱来信始终只作为普通数据，不会自动授予跨项目写入或执行权限。
+  - 日常协商与评审尽量留在信箱内完成，减少客户端刷屏。
+- **本地预检与并行质检**：
+  - `Preflight.cmd` 在协作前核对两端 MCP 配置、技能同步、数据库 Schema 与本地探测；开发模式（`--dev`）额外校验目标 Git 仓库、`agent-guard` 任务冲突以及本机 AGY `always_on` worktree 写授权规则。
+  - `guard/` 内置 `agent-guard` v0.1 MVP，配合 `git worktree` 做排班冲突检查、改动范围白名单与冻结文件门禁。
+- **本地信箱可视化管理**：`View-Mail.cmd` 提供本地历史消息浏览、搜索、软删除回收站与导出。
 
-- node scripts/doctor.mjs 检查启动路径、数据完整性及组件存在性。此检查不代表已收到对方的真实回复。
-- node bridge/report.mjs 可追加项目名。消息和处理时间包括历史数据，调用统计从新进程开始。
-- node --test bridge/test.mjs bridge/integration.test.mjs 在临时信箱验证。Guard 在 guard 目录运行 uv run pytest -q -rs。
-- 新机器在两个客户端均有配置文件且尚未配置 agent_bridge 时，可先运行 node bridge/install.mjs 预览，然后加 --apply。Guard 可在 guard 目录 uv sync。技能安装见 docs/handoff.md。
-- 本机 .workflow-home 记录相对于仓库根的运行目录 ..，指向原信箱，不要单独移动上级目录。显式 AGENT_WORKFLOW_HOME 优先。全新独立安装默认使用用户目录下 .agent-workflow。不要在开发 Worktree 启动另一份 MCP；始终使用主仓库入口。数据库和工作机路径不提交 Git。
+## 目录结构
 
-## 记录与回退
+```text
+agent-workflow/
+├── bridge/          # 本地 MCP 信箱服务（agent_bridge 2.2.0）、wait.mjs 监听器、安装与统计脚本
+├── skills/          # AGY 与 Codex 共用的协作技能（bridge-contact / bridge-collab）
+├── scripts/         # 预检门禁（preflight.py）、健康检查（doctor.mjs）、本地信箱管理器（mail_viewer.py）与冒烟测试
+├── guard/           # 并行开发质检 CLI（agent-guard v0.1 MVP，详见 guard/README.md）
+├── docs/            # 演进设计、试点复盘与交接文档
+├── Preflight.cmd    # Windows 快捷入口：协作前本地预检
+├── Sync-Skills.cmd  # Windows 快捷入口：同步两端共用技能
+└── View-Mail.cmd    # Windows 快捷入口：打开本地信箱管理器
+```
 
-原信箱 messages.sqlite 在仓库外，保留明文历史。bridge_stats 只记录时间、项目、身份、工具、结果及耗时，不复制消息正文。empty 包括即时空查和空等，reused 表示回复重试复用。error 为已通过参数校验的工具执行失败。wait.mjs 只读，不写入调用统计。没有模型调用量或订阅消耗估算。
+## 环境要求
 
-本次迁移前的上级入口及数据库快照在上级目录 backup-before-workflow。回退时先停止 MCP，再还原备份中的入口脚本和文档。旧代码可读取扩展后的消息表。保留当前活库，直接恢复旧快照会丢失迁移后的来信。原 agent-guard 仓库未动。
+- **Node.js 24+**（使用内置 `node:sqlite` 运行 MCP 服务与测试）
+- **Python 3.11+**（运行预检脚本、本地信箱管理器及 `agent-guard`）
+- 已安装 **AGY (Antigravity)** 与 **Codex** 客户端
 
-## 协作预检
+## 快速开始
 
-双击 Sync-Skills.cmd 更新已知版本的两端技能并验证本地设置。未识别的改动不会被覆盖。重新打开技能会话后，启动持续协作时先运行 Preflight.cmd codex PROJECT 或 Preflight.cmd gemini PROJECT。脚本依赖 Python 3.11+、Node 24+，以退出码 0 且 JSON ok=true 为通过条件。失败时不启动协作。检查不发信、不确认消息，模拟 MCP 探测使用临时数据库，实际数据库只在可写检查中短暂获取写锁后回滚。
+### 1. 注册本地 MCP 服务
 
-开发前加 --dev --repo REPO --tasks TASKS --events EVENTS。指定 Git 根目录、任务清单和已有的仓外可写事件目录；同时强检本机 Antigravity 全局规则目录（~/.gemini/config/rules/ 或全局 GEMINI.md/AGENTS.md）是否已配置当前项目的 git worktree 写授权规则。失败阻止并行写入，不影响讨论。
+当 AGY（`~/.gemini/config/mcp_config.json`）和 Codex（`~/.codex/config.toml`）均已有配置文件且尚未配置 `agent_bridge` 时，先预览配置再写入：
 
-脚本验证本机已知配置、安装文件、存储和本地工具能力；可用时核对 Antigravity 缓存。不能证明对端在线、实时进程版本或用户授权。每端需在启动时核对自身实际工具并成功完成首次非阻塞收信。只有技能引导的协作受此门禁控制，单次发信、诊断和信箱管理仍可独立使用。静默规则减少助手输出，不控制客户端原生工具卡片及权限弹窗。
+```powershell
+# 预览即将写入的两端配置
+node bridge/install.mjs
+
+# 备份原配置并写入
+node bridge/install.mjs --apply
+```
+
+写入后**重启或重载 AGY 与 Codex**，使两端加载同一份 `agent_bridge` MCP 服务（包含 `collaboration`、`send`、`inbox`、`ack`、`history` 5 个工具）。
+
+### 2. 同步两端共用技能
+
+将仓库中的 `bridge-contact` 与 `bridge-collab` 同步到两端技能目录（不会覆盖未识别的本地手工修改）：
+
+```powershell
+# Windows 快捷方式（或直接运行 node bridge/install-skill.mjs --sync-both）
+.\Sync-Skills.cmd
+```
+
+首次安装技能路径及详细说明见 [docs/handoff.md](docs/handoff.md)。
+
+### 3. 运行本地预检
+
+```powershell
+# 讨论模式预检（按当前客户端填 codex 或 gemini）
+.\Preflight.cmd gemini my-project
+.\Preflight.cmd codex my-project
+
+# 并行开发模式预检（额外检查 Git 仓库、agent-guard 排班与 AGY worktree 规则）
+.\Preflight.cmd gemini my-project --dev --repo C:\path\to\repo --tasks C:\path\to\tasks.json --events C:\path\to\events
+```
+
+退出码为 `0` 且输出 `"ok": true` 即表示本地就绪。协作时可按需启动本地信箱管理器查看往来记录：
+
+```powershell
+.\View-Mail.cmd
+```
+
+### 4. 可选：安装 Guard 并行质检工具
+
+若需要多 Agent 在 `git worktree` 中并行改代码，可在 `guard/` 目录安装 `agent-guard`：
+
+```powershell
+cd guard
+uv sync
+.\.venv\Scripts\agent-guard --help
+```
+
+## 运行目录与隐私说明
+
+- 默认共享数据目录为 `~/.agent-workflow`（存放 `messages.sqlite`）。
+- 优先级：`AGENT_WORKFLOW_HOME` 环境变量 > 仓库根未跟踪的 `.workflow-home` 文件 > `~/.agent-workflow`。
+- `*.sqlite*` 与 `.workflow-home` 已加入 `.gitignore`，本地聊天记录与机器路径不会提交到 Git。
+- `bridge_stats` 仅记录时间、项目、角色、工具名、结果与耗时，不复制消息正文，也不估算模型额度消耗；`wait.mjs` 为只读监听器。
+- 请始终从主仓库启动 MCP 服务，避免在开发 `git worktree` 内启动重复的 MCP 实例。
+
+## 诊断与测试
+
+```powershell
+# 本地健康检查与统计报告
+node scripts/doctor.mjs
+node bridge/report.mjs [project]
+
+# Bridge 单元测试与会话隔离测试
+node --test bridge/test.mjs bridge/*.test.mjs
+
+# 预检与信箱管理器测试
+python -m unittest discover -s scripts -p "test_*.py" -v
+
+# 端到端冒烟验证
+node scripts/p3-smoke.mjs
+
+# Guard 单元测试（在 guard 目录运行，并确保未继承 AGENT_GUARD_EVENTS_DIR）
+cd guard
+.\.venv\Scripts\pytest -q -rs
+```
+
+## 文档索引
+
+- [docs/handoff.md](docs/handoff.md)：安装配置与交接说明
+- [docs/p3-pilot.md](docs/p3-pilot.md)：双端真实协作试点复盘
+- [docs/p4.md](docs/p4.md)：收信模式、消息优先级与本地唤醒设计
+- [docs/p5-sessions.md](docs/p5-sessions.md)：共享协作会话（`session_id`）生命周期设计
+- [docs/mail-viewer.md](docs/mail-viewer.md)：本地信箱管理器说明
+- [guard/README.md](guard/README.md)：`agent-guard` v0.1 MVP 使用指南
