@@ -80,9 +80,9 @@ class Viewer:
         panel.pack(fill="both", expand=True, padx=12)
         frame = ttk.Frame(panel)
         panel.add(frame, weight=3)
-        cols = ("编号", "本地时间", "发件方", "项目", "主题", "状态", "已确认", "摘要")
+        cols = ("编号", "本地时间", "发件方", "项目", "主题", "状态", "优先级", "已确认", "摘要")
         self.table = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended")
-        for k, w in zip(cols, (52, 150, 70, 115, 150, 110, 62, 290)):
+        for k, w in zip(cols, (52, 150, 70, 115, 150, 110, 65, 62, 225)):
             self.table.heading(k, text=k, anchor="w")
             self.table.column(k, width=w, minwidth=36)
         scroll = ttk.Scrollbar(frame, command=self.table.yview)
@@ -176,7 +176,7 @@ class Viewer:
         self.rows = rows
         self.table.delete(*self.table.get_children())
         for i, r in rows.items():
-            vals = (i, r["time"], r["sender"], r["project"], r["thread"], r["status"] or "—",
+            vals = (i, r["time"], r["sender"], r["project"], r["thread"], r["status"] or "—", {"urgent":"紧急","low":"低"}.get(r["priority"],"普通"),
                     "是" if r["acknowledged"] else "否", " ".join(r["body"][:100].split()))
             self.table.insert("", "end", iid=i, values=vals, tags=(r["sender"],))
         if selected:

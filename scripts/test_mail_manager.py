@@ -54,6 +54,17 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 3)
         self.assertFalse(self.rows(trash=True))
 
+    def test_priority_survives_restore(self):
+        self.assertEqual(self.rows()[0]["priority"], "normal")
+        with sqlite3.connect(self.file) as db:
+            db.execute("ALTER TABLE messages ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
+            db.execute("UPDATE messages SET priority='urgent' WHERE id=3")
+        db.close()
+        change(self.file, "trash", self.rows(project="B"))
+        self.assertEqual(self.rows(trash=True)[0]["priority"], "urgent")
+        change(self.file, "restore", self.rows(trash=True))
+        self.assertEqual(self.rows(project="B")[0]["priority"], "urgent")
+
     def test_exports(self):
         for suffix in (".md", ".json"):
             path = self.file.with_suffix(suffix)

@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date
 
-FIELDS = "id,project,thread,sender,body,sent,status,reply_to,acknowledged"
+FIELDS = "id,project,thread,sender,body,sent,status,reply_to,acknowledged,priority"
 
 
 def connect(path, write=False):
@@ -24,12 +24,15 @@ def read(path, project="", thread="", search="", before="", trash=False, page=0)
         db.execute("BEGIN")
         if trash and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_trash'").fetchone():
             return [], [], []
+        fields = FIELDS
+        if not any(c[1] == "priority" for c in db.execute(f"PRAGMA table_info({table})")):
+            fields = FIELDS.replace(",priority", ", 'normal' AS priority")
         projects = [r[0] for r in db.execute(f"SELECT DISTINCT project FROM {table} ORDER BY project")]
         topics = [r[0] for r in db.execute(
             f"SELECT DISTINCT thread FROM {table} WHERE (?='' OR project=?) ORDER BY thread",
             (project, project))]
         rows = db.execute(f"""
-            SELECT {FIELDS},datetime(sent,'localtime') AS time,
+            SELECT {fields},datetime(sent,'localtime') AS time,
                    {"datetime(deleted_at,'localtime')" if trash else "NULL"} AS removed
             FROM {table} WHERE (?='' OR project=?) AND (?='' OR thread=?)
               AND (?='' OR instr(lower(body),lower(?)) > 0 OR CAST(id AS TEXT)=?)
@@ -69,6 +72,9 @@ def change(path, action, rows, allow_pending=False):
         db.execute("BEGIN IMMEDIATE")
         if action == "trash":
             prepare_trash(db)
+        for table in ("messages", "mail_trash"):
+            if not any(c[1] == "priority" for c in db.execute(f"PRAGMA table_info({table})")):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
         for row in rows:
             mid = row["id"]
             current = db.execute(f"SELECT {FIELDS} FROM {source} WHERE id=?", (mid,)).fetchone()
@@ -90,7 +96,7 @@ def export(path, rows):
     elif path.suffix.lower() == ".md":
         parts = ["# Agent Workflow 通信记录（UTC）"]
         for r in records:
-            meta = f"{r['project']} / {r['thread']} · {r['status'] or '—'} · 回复 #{r['reply_to'] or '—'}"
+            meta = f"{r['project']} / {r['thread']} · {r['status'] or '—'} · {r['priority']} · 回复 #{r['reply_to'] or '—'}"
             lines = (meta + "\n\n" + r["body"]).splitlines()
             parts.append(f"## #{r['id']} · {r['sender']} · {r['sent']}\n\n" +
                          "\n".join("    " + line for line in lines))

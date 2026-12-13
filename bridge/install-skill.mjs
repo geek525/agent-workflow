@@ -8,6 +8,10 @@ const known={
  'bridge-contact':'6615f6a0354a53787f5b562cb3819248f2e9645e1bbc6d3be08841c681dc81ad',
  'bridge-collab':'d86e1236b7f675dd559ee8395d40b41be49d991a8a4f1e7d242dde3b095a35a4'
 }
+const p3={
+ 'bridge-contact':'104deb16c3daf3045bff62d033535f18d7291fc33f7c96893132fc3de6a2eb37',
+ 'bridge-collab':'7217048b6c48dcc1fcdeba808c7a8b0a2bb46842120edfaFF1d516762ca22581'.toLowerCase()
+}
 const updates=[]
 for(const name of Object.keys(known)){
  const text=fs.readFileSync(join(root,'skills',name,'SKILL.md'),'utf8')
@@ -18,7 +22,7 @@ for(const name of Object.keys(known)){
   const path=join(homedir(),parent,name,'SKILL.md')
   const before=fs.readFileSync(path,'utf8')
   if(before===text)continue
-  if(createHash('sha256').update(before).digest('hex')!==known[name])
+  if(![known[name],p3[name]].includes(createHash('sha256').update(before).digest('hex')))
    throw Error('Unexpected local edits, nothing written: '+path)
   updates.push({path,before,text})
  }
