@@ -43,3 +43,11 @@ test('read-only work waits skip delayed and low mail, allow urgent preemption an
   assert.equal(wait('1','working','0'),3)
  }finally{db.close()}
 })
+
+test('reject invalid mode or delay before opening a mailbox',()=>{
+ for(const tail of [['bad'],['working','-1'],['working','3601'],['working','0.5']]){
+  const r=spawnSync(process.execPath,[join(import.meta.dirname,'wait.mjs'),'codex','demo','*','1','0',...tail],{encoding:'utf8',env:{...process.env,AGENT_WORKFLOW_HOME:tmpdir()}})
+  assert.equal(r.status,1)
+  assert.match(r.stderr,/Usage: node wait/)
+ }
+})

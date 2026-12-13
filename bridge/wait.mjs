@@ -39,7 +39,10 @@ try{
    if(schema!==current){lookup=prepare();schema=current}
    const row=lookup()
    if(row){console.log(JSON.stringify(row));break}
-  }catch(e){if(![5,6].includes(e.errcode))throw e}
+  }catch(e){
+   if(e.errcode===17) schema=undefined
+   else if(![5,6].includes(e.errcode))throw e
+  }
   const remaining=end-performance.now()
   if(remaining<=0){process.exitCode=2;break}
   await pause(Math.min(1000,remaining))
