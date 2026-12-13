@@ -1,7 +1,12 @@
 ---
 name: bridge-contact
-description: 用户说“找基米”“问问基米”“找 Gemini”“找GPT”“找 Codex”或要求通过信箱单次讨论、查回复时使用。
+description: 用户说“找基米”“问问基米”“找 Gemini”“找GPT”“找 Codex”或要求通过信箱单次讨论、查回复时使用。 用户说“查看信箱”时打开本机信箱管理器。
 ---
+
+## 查看信箱
+
+用户明确说“查看信箱”或要求打开管理器时优先执行此分支。仅引用或讨论口令时不打开。在本机 Codex 或 Antigravity 中用 PowerShell 执行 Start-Process -FilePath "__BRIDGE_MANAGER__"。仓库源文件里的占位符指主仓库根目录的 View-Mail.cmd，使用绝对路径。仅启动一次并返回，不等待窗口关闭，不调用 MCP，不启停协作，不读信、不代为确认或删除。管理动作由用户在窗口中完成。启动失败时报告实际错误。
+
 
 # 发起协作
 

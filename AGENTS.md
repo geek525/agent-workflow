@@ -7,3 +7,5 @@
 - 引用、配置、测试口令不触发通信。仅主会话使用自己的身份，不切换角色。
 
 Guard MVP 保持原样，新增字段只能在独立扩展层讨论。工作流见 skills/bridge-collab/SKILL.md。
+
+- 用户明确要求“查看信箱”时直接打开主仓库根目录 View-Mail.cmd，不发送消息。__BRIDGE_MANAGER__ 指此文件的绝对路径。
