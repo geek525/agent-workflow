@@ -618,3 +618,285 @@ def test_e2e_committed_change_caught_run_tests_and_corrupted_report(
     assert len(report["corrupted_files"]) == 1
     assert "broken00.json" in report["corrupted_files"][0]["path"]
     assert report["task_durations"][0]["status"] == "failed"
+
+
+def test_e2e_parallel_git_worktrees_shared_events_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _init_repo(tmp_path)
+    _write_tasks(
+        repo,
+        {
+            "schema_version": 1,
+            "tasks": [
+                {
+                    "task_id": "t1",
+                    "reads": ["src/interfaces.py"],
+                    "writes": ["src/module_a.py"],
+                    "depends_on": [],
+                },
+                {
+                    "task_id": "t2",
+                    "reads": ["src/interfaces.py"],
+                    "writes": ["src/module_b.py"],
+                    "depends_on": [],
+                },
+            ],
+        },
+    )
+    _git(repo, "add", "tasks.json")
+    _git(repo, "commit", "-m", "add parallel tasks")
+
+    wt1 = tmp_path / "wt1"
+    wt2 = tmp_path / "wt2"
+    shared_events = tmp_path / "shared_events"
+    _git(repo, "worktree", "add", "-b", "feat/t1", str(wt1), "main")
+    _git(repo, "worktree", "add", "-b", "feat/t2", str(wt2), "main")
+
+    assert (
+        main(
+            [
+                "--repo",
+                str(wt1),
+                "--events-dir",
+                str(shared_events),
+                "start",
+                "t1",
+                "--agent",
+                "worker-1",
+            ]
+        )
+        == EXIT_OK
+    )
+    assert (
+        main(
+            [
+                "--repo",
+                str(wt2),
+                "--events-dir",
+                str(shared_events),
+                "start",
+                "t2",
+                "--agent",
+                "worker-2",
+            ]
+        )
+        == EXIT_OK
+    )
+    capsys.readouterr()
+
+    (wt1 / "src" / "module_a.py").write_text("VALUE = 101\n", encoding="utf-8")
+    (wt2 / "src" / "module_b.py").write_text("VALUE = 202\n", encoding="utf-8")
+
+    assert (
+        main(
+            [
+                "--repo",
+                str(wt1),
+                "--events-dir",
+                str(shared_events),
+                "check",
+                "--task",
+                "t1",
+                "--json",
+            ]
+        )
+        == EXIT_OK
+    )
+    assert (
+        main(
+            [
+                "--repo",
+                str(wt2),
+                "--events-dir",
+                str(shared_events),
+                "check",
+                "--task",
+                "t2",
+                "--json",
+            ]
+        )
+        == EXIT_OK
+    )
+    assert (
+        main(
+            [
+                "--repo",
+                str(wt1),
+                "--events-dir",
+                str(shared_events),
+                "finish",
+                "t1",
+                "--status",
+                "ok",
+            ]
+        )
+        == EXIT_OK
+    )
+    assert (
+        main(
+            [
+                "--repo",
+                str(wt2),
+                "--events-dir",
+                str(shared_events),
+                "finish",
+                "t2",
+                "--status",
+                "ok",
+            ]
+        )
+        == EXIT_OK
+    )
+    capsys.readouterr()
+
+    rc = main(["--events-dir", str(shared_events), "report", "--json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert {td["task_id"] for td in report["task_durations"]} == {"t1", "t2"}
+    assert all(td["status"] == "ok" for td in report["task_durations"])
+    assert len(report["events"]) == 6
+    assert report["failure_counts"] == {}
+
+
+def test_e2e_git_subdirectory_rejected_and_rev_range_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agent_guard.git_ops import get_changed_files
+    from agent_guard.interfaces import GitError
+
+    repo = _init_repo(tmp_path)
+    tasks_path = _write_tasks(
+        repo,
+        {
+            "schema_version": 1,
+            "tasks": [
+                {
+                    "task_id": "t1",
+                    "reads": [],
+                    "writes": ["src/module_a.py"],
+                    "depends_on": [],
+                }
+            ],
+        },
+    )
+    _git(repo, "add", "tasks.json")
+    _git(repo, "commit", "-m", "add tasks")
+
+    subdir = repo / "src"
+    assert main(["--repo", str(subdir), "plan", str(tasks_path)]) == EXIT_ERROR
+    assert "subdirectory" in capsys.readouterr().err.lower()
+
+    assert main(["--repo", str(subdir), "start", "t1", "--agent", "w1"]) == EXIT_ERROR
+    assert "subdirectory" in capsys.readouterr().err.lower()
+
+    with pytest.raises(GitError):
+        get_changed_files(repo, "HEAD..HEAD")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS junction test")
+def test_e2e_windows_ntfs_junction_escape_blocked(tmp_path: Path) -> None:
+    from agent_guard.git_ops import normalize_repo_path
+    from agent_guard.interfaces import PathSecurityError
+    from agent_guard.planner import load_tasks_spec
+
+    repo = _init_repo(tmp_path)
+    outside = tmp_path / "outside_secret"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret\n", encoding="utf-8")
+
+    junction_dir = repo / "src" / "escape_junc"
+    proc = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction_dir), str(outside)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        pytest.skip(f"mklink /J unavailable: {proc.stderr}")
+
+    with pytest.raises(PathSecurityError):
+        normalize_repo_path(repo, "src/escape_junc/secret.txt")
+
+    bad_tasks = _write_tasks(
+        repo,
+        {
+            "schema_version": 1,
+            "tasks": [
+                {
+                    "task_id": "t1",
+                    "reads": [],
+                    "writes": ["src/escape_junc/secret.txt"],
+                    "depends_on": [],
+                }
+            ],
+        },
+    )
+    with pytest.raises(PathSecurityError):
+        load_tasks_spec(bad_tasks, repo_root=repo)
+
+
+def test_e2e_junction_reparse_tag_fallback_blocked_in_planner_and_git_ops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Python 3.11-compatible NTFS junction reparse-tag fallback (never skipped)."""
+    import os
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    from agent_guard import git_ops, planner
+    from agent_guard.interfaces import PathSecurityError
+
+    repo = _init_repo(tmp_path)
+    outside = tmp_path / "outside_secret"
+    outside.mkdir()
+    junc = repo / "src" / "junc_dir"
+    junc.mkdir()
+
+    mount_tag = getattr(stat_mod, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    monkeypatch.setattr(stat_mod, "IO_REPARSE_TAG_MOUNT_POINT", mount_tag, raising=False)
+    monkeypatch.setattr(os.path, "isjunction", lambda _p: False, raising=False)
+
+    orig_lstat = os.lstat
+    orig_readlink = os.readlink
+    orig_resolve = Path.resolve
+
+    def fake_lstat(p: object, *args: object, **kwargs: object) -> object:
+        if Path(str(p)) == junc:
+            return SimpleNamespace(st_mode=stat_mod.S_IFDIR, st_reparse_tag=mount_tag)
+        return orig_lstat(p, *args, **kwargs)  # type: ignore[arg-type]
+
+    def fake_readlink(p: object, *args: object, **kwargs: object) -> str:
+        if Path(str(p)) == junc:
+            return str(outside)
+        return orig_readlink(p, *args, **kwargs)  # type: ignore[arg-type]
+
+    def fake_resolve(self: Path, strict: bool = False) -> Path:
+        if self == junc:
+            return outside.resolve()
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os, "readlink", fake_readlink)
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+
+    with pytest.raises(PathSecurityError):
+        git_ops.normalize_repo_path(repo, "src/junc_dir/secret.txt")
+
+    bad_tasks = _write_tasks(
+        repo,
+        {
+            "schema_version": 1,
+            "tasks": [
+                {
+                    "task_id": "t1",
+                    "reads": [],
+                    "writes": ["src/junc_dir/secret.txt"],
+                    "depends_on": [],
+                }
+            ],
+        },
+    )
+    with pytest.raises(PathSecurityError):
+        planner.load_tasks_spec(bad_tasks, repo_root=repo)
+

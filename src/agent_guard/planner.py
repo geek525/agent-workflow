@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import heapq
 import json
+import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -69,6 +72,39 @@ def _normalize_rel_path(
     return "/".join(parts)
 
 
+_MISSING_PATH_ERRNOS = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ENAMETOOLONG}
+)
+_MISSING_PATH_WINERRORS = frozenset({2, 3, 123, 206, 267})
+
+
+def _is_symlink_or_junction(path: Path, *, context: str) -> bool:
+    """Return True if `path` is a symlink or Windows NTFS junction; fail closed on errors."""
+    if path.is_symlink():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        if (
+            exc.errno in _MISSING_PATH_ERRNOS
+            or getattr(exc, "winerror", None) in _MISSING_PATH_WINERRORS
+        ):
+            return False
+        raise PathSecurityError(
+            f"{context}: cannot inspect path component {path}: {exc}"
+        ) from exc
+
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if hasattr(os.path, "isjunction") and os.path.isjunction(path):
+        return True
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if mount_tag is not None and reparse_tag == mount_tag:
+        return True
+    return False
+
+
 def _check_symlink_escape(
     repo_root: Path,
     parts: list[str],
@@ -76,7 +112,7 @@ def _check_symlink_escape(
     raw_path: str,
     context: str,
 ) -> None:
-    """Ensure existing symlink components along `parts` do not escape `repo_root`."""
+    """Ensure symlink/junction components along `parts` do not escape `repo_root`."""
     if not repo_root.exists():
         return
     try:
@@ -87,20 +123,16 @@ def _check_symlink_escape(
     current = repo_root
     for part in parts:
         current = current / part
-        try:
-            is_link = current.is_symlink()
-        except OSError:
-            is_link = False
-        if is_link:
+        if _is_symlink_or_junction(current, context=context):
             try:
                 resolved = current.resolve()
             except (OSError, RuntimeError) as exc:
                 raise PathSecurityError(
-                    f"{context}: symlink cannot be safely resolved: {raw_path!r}"
+                    f"{context}: symlink/junction cannot be safely resolved: {raw_path!r}"
                 ) from exc
             if not resolved.is_relative_to(resolved_root):
                 raise PathSecurityError(
-                    f"{context}: symlink escapes repository root: {raw_path!r}"
+                    f"{context}: symlink/junction escapes repository root: {raw_path!r}"
                 )
 
 
@@ -200,13 +232,17 @@ def load_tasks_spec(
     repo_config_used = False
     repo_frozen_raw: list[str] = []
     if root is not None:
+        # Always validate `.agent-guard/config.json` path components (catches escaping
+        # `.agent-guard` symlinks/junctions even when `config.json` does not exist).
+        _normalize_rel_path(
+            DEFAULT_CONFIG_REL_PATH,
+            repo_root=root,
+            context=DEFAULT_CONFIG_REL_PATH,
+        )
         config_path = root / DEFAULT_CONFIG_REL_PATH
-        if config_path.exists() or config_path.is_symlink():
-            _normalize_rel_path(
-                DEFAULT_CONFIG_REL_PATH,
-                repo_root=root,
-                context=DEFAULT_CONFIG_REL_PATH,
-            )
+        if config_path.exists() or _is_symlink_or_junction(
+            config_path, context=DEFAULT_CONFIG_REL_PATH
+        ):
             repo_data = _load_json_object(config_path, label=DEFAULT_CONFIG_REL_PATH)
             _validate_schema_version(repo_data, label=DEFAULT_CONFIG_REL_PATH)
             repo_frozen_raw = _validate_str_list(

@@ -83,7 +83,7 @@ def is_repo_case_insensitive(repo_root: Path) -> bool:
             return sys.platform == "win32"
 
         names = set(os.listdir(root))
-        if len({name.lower() for name in names}) < len(names):
+        if len({name.casefold() for name in names}) < len(names):
             # Two distinct entries differing only in case coexist -> case-sensitive.
             return False
 
@@ -91,7 +91,10 @@ def is_repo_case_insensitive(repo_root: Path) -> bool:
             swapped = _swap_ascii_case(name)
             if swapped == name:
                 continue
-            return _stat_matches_case_insensitive(root / name, root / swapped)
+            try:
+                return _stat_matches_case_insensitive(root / name, root / swapped)
+            except FileNotFoundError:
+                continue
 
         # Directory has no entries with ASCII letters; create a short-lived probe file.
         probe_name = f".agent_guard_case_probe_{secrets.token_hex(8)}"
@@ -142,6 +145,10 @@ def _is_symlink_or_junction(path: Path) -> bool:
     if stat.S_ISLNK(st.st_mode):
         return True
     if hasattr(os.path, "isjunction") and os.path.isjunction(path):
+        return True
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if mount_tag is not None and reparse_tag == mount_tag:
         return True
     return False
 
@@ -305,7 +312,7 @@ def canonical_path_key(
     """Return canonical comparison key for a normalized POSIX relative path."""
     if case_insensitive is None:
         case_insensitive = sys.platform == "win32"
-    return posix_rel_path.lower() if case_insensitive else posix_rel_path
+    return posix_rel_path.casefold() if case_insensitive else posix_rel_path
 
 
 def _run_git(repo_root: Path, args: list[str]) -> bytes:
@@ -590,9 +597,23 @@ def _parse_status_porcelain_v2_z(
     return records
 
 
+def _ensure_git_toplevel(repo_root: Path) -> None:
+    """Verify `repo_root` is the Git worktree root, not a subdirectory."""
+    prefix = _run_git(repo_root, ["rev-parse", "--show-prefix"]).decode(
+        "utf-8", errors="replace"
+    ).strip()
+    if prefix:
+        raise GitError(
+            f"Repository path must be the Git worktree root, not a subdirectory "
+            f"(prefix={prefix!r}): {repo_root}"
+        )
+
+
 def get_head_commit(repo_root: Path) -> str:
     """Return the full HEAD commit SHA for `repo_root`, or raise `GitError`."""
-    out = _run_git(Path(repo_root), ["rev-parse", "--verify", "HEAD^{commit}"])
+    root = Path(repo_root)
+    _ensure_git_toplevel(root)
+    out = _run_git(root, ["rev-parse", "--verify", "HEAD^{commit}"])
     sha = out.decode("utf-8", errors="strict").strip()
     if not _is_valid_oid(sha):
         raise GitError(f"Unexpected HEAD commit SHA format: {sha!r}")
@@ -603,7 +624,7 @@ def get_changed_files(repo_root: Path, base_commit: str) -> tuple[ChangedFile, .
     """Collect and merge changed files since `base_commit` plus working-tree status.
 
     Independently parses:
-    - `git -C <repo_root> -c core.quotepath=false diff --name-status -z <base_commit>`
+    - `git -C <repo_root> -c core.quotepath=false -c diff.relative=false diff --name-status -z <sha> --`
     - `git -C <repo_root> -c core.quotepath=false status --porcelain=v2 -z --untracked-files=all`
 
     Merges by exact `(path, kind, orig_path)` so rename/copy `orig_path` and
@@ -619,9 +640,28 @@ def get_changed_files(repo_root: Path, base_commit: str) -> tuple[ChangedFile, .
         raise GitError(f"Invalid base_commit reference: {base_commit!r}")
 
     root = Path(repo_root)
+    _ensure_git_toplevel(root)
+    resolved_sha = (
+        _run_git(root, ["rev-parse", "--verify", f"{base_commit}^{{commit}}"])
+        .decode("utf-8", errors="strict")
+        .strip()
+    )
+    if not _is_valid_oid(resolved_sha):
+        raise GitError(f"Invalid resolved base_commit SHA: {resolved_sha!r}")
+
     diff_stdout = _run_git(
         root,
-        ["-c", "core.quotepath=false", "diff", "--name-status", "-z", base_commit],
+        [
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "diff.relative=false",
+            "diff",
+            "--name-status",
+            "-z",
+            resolved_sha,
+            "--",
+        ],
     )
     status_stdout = _run_git(
         root,

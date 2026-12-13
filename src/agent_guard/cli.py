@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,10 +20,12 @@ from agent_guard.interfaces import (
     SCHEMA_VERSION,
     AgentGuardError,
     CheckResultEvent,
+    GitError,
     GuardEvent,
     GuardServices,
     PlanResult,
     ReportSummary,
+    StateError,
     TaskFinishEvent,
     TasksConfig,
     TaskStartEvent,
@@ -258,8 +261,10 @@ def _resolve_task_id(args: argparse.Namespace) -> str:
     else:
         raise ValidationError("Missing required task_id.")
 
-    if not raw.strip():
-        raise ValidationError("task_id must be a non-empty string.")
+    if not raw.strip() or raw != raw.strip():
+        raise ValidationError(
+            "task_id must be a non-empty string without leading or trailing whitespace."
+        )
     return raw
 
 
@@ -363,8 +368,10 @@ def _handle_start(
 ) -> int:
     task_id = _resolve_task_id(args)
     agent: str = args.agent
-    if not agent or not agent.strip():
-        raise ValidationError("agent must be a non-empty string.")
+    if not agent or not agent.strip() or agent != agent.strip():
+        raise ValidationError(
+            "agent must be a non-empty string without leading or trailing whitespace."
+        )
 
     base_commit = svc.get_head_commit(repo_root)
     event = TaskStartEvent(
@@ -454,12 +461,38 @@ def _handle_check(
     return EXIT_OK if event.passed else EXIT_GATE_FAILED
 
 
+def _reject_git_subdirectory(repo_root: Path) -> None:
+    """Reject running against a subdirectory inside a Git worktree."""
+    if not repo_root.is_dir():
+        return
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--show-prefix"],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return
+    if proc.returncode == 0:
+        prefix = proc.stdout.decode("utf-8", errors="replace").strip()
+        if prefix:
+            raise GitError(
+                f"Repository path must be the Git worktree root, not a subdirectory "
+                f"(prefix={prefix!r}): {repo_root}"
+            )
+
+
 def _handle_finish(
     args: argparse.Namespace,
     svc: GuardServices,
+    repo_root: Path,
     events_dir: Path,
 ) -> int:
     task_id = _resolve_task_id(args)
+    if args.events_dir is None and not repo_root.is_dir():
+        raise StateError(
+            f"Repository path does not exist or is not a directory: {repo_root}"
+        )
     event = TaskFinishEvent(
         schema_version=SCHEMA_VERSION,
         event_type="task_finish",
@@ -606,6 +639,8 @@ def main(
 
     try:
         repo_root, events_dir = _resolve_repo_and_events(args)
+        if services is None and args.command in ("plan", "start", "check", "finish"):
+            _reject_git_subdirectory(repo_root)
         if args.command == "plan":
             return _handle_plan(args, svc, repo_root)
         if args.command == "start":
@@ -613,11 +648,11 @@ def main(
         if args.command == "check":
             return _handle_check(args, svc, repo_root, events_dir)
         if args.command == "finish":
-            return _handle_finish(args, svc, events_dir)
+            return _handle_finish(args, svc, repo_root, events_dir)
         if args.command == "report":
             return _handle_report(args, svc, events_dir)
         raise ValidationError(f"Unknown command: {args.command}")
-    except AgentGuardError as exc:
+    except (AgentGuardError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
