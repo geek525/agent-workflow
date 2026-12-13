@@ -10,7 +10,7 @@ const known={
 }
 const p3={
  'bridge-contact':'104deb16c3daf3045bff62d033535f18d7291fc33f7c96893132fc3de6a2eb37',
- 'bridge-collab':'7217048b6c48dcc1fcdeba808c7a8b0a2bb46842120edfaFF1d516762ca22581'.toLowerCase()
+ 'bridge-collab':'7217048b6c48dcc1fcdebaf09c7a8b0a2bb46842120edfaff1d516762ca22581'
 }
 const updates=[]
 for(const name of Object.keys(known)){

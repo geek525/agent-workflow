@@ -17,6 +17,9 @@ test('discussion and working respect project, priority, age and deferred older I
   return JSON.parse(result.content[0].text)
  }
  const send=(priority,extra={})=>call('send',{body:'body',thread:'x',priority,...extra},'codex')
+ const legacy=new DatabaseSync(join(dir,'messages.sqlite'))
+ legacy.exec("CREATE TABLE messages(id INTEGER PRIMARY KEY,sender TEXT,thread TEXT,body TEXT,sent TEXT DEFAULT CURRENT_TIMESTAMP,acknowledged TEXT,project TEXT); INSERT INTO messages VALUES(0,'codex','legacy','old',CURRENT_TIMESTAMP,NULL,'old')")
+ legacy.close()
  const low=send('low'), normal=send(), urgent=send('urgent')
  assert.equal(normal.priority,'normal')
  send('urgent',{thread:'other'})
@@ -43,6 +46,14 @@ test('discussion and working respect project, priority, age and deferred older I
  assert.equal(call('history').length,5)
  assert.equal(call('history',{after:5}).length,2)
  assert.equal(call('history',{limit:20}).length,6)
+ const req=send('normal',{status:'awaiting_reply'})
+ const reply={reply_to:req.id,thread:'x',body:'ok',status:'done',priority:'urgent'}
+ const response=call('send',reply)
+ assert.equal(call('send',reply).id,response.id)
+ assert.throws(()=>call('send',{...reply,priority:'low'}),/Already replied/)
+ const migrated=new DatabaseSync(join(dir,'messages.sqlite'),{readOnly:true})
+ try{assert.equal(migrated.prepare('SELECT priority FROM messages WHERE id=0').get().priority,'normal')}
+ finally{migrated.close()}
  assert.throws(()=>send('bad'),/priority/)
  for(const args of [{mode:'invalid'},{limit:21},{delay_seconds:-1}])
   assert.throws(()=>call('inbox',args),/Invalid/)
